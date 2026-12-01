@@ -133,6 +133,13 @@ moved or included automatically; move them into ``raw`` to include them in
 normal download processing, or use ``--input-dir <etss_dir>/subset`` with
 ``--csv-only`` or ``--process-only``.
 
+``download_rtofs`` saves cropped NetCDF files under
+``<rtofs_dir>/raw/rtofs.YYYYMMDD`` and uses ``raw`` for processing by default.
+Existing ``<rtofs_dir>/subset`` files are not moved or included automatically;
+move them into ``raw`` to include them in normal download processing, or use
+``--process-only --input-dir <rtofs_dir>/subset`` to process them in place.
+With ``--no-subset``, original files remain under ``<rtofs_dir>/rtofs.YYYYMMDD``.
+
 ``download_stofs2d`` uses ``estofs.YYYYMMDD/estofs.*`` before 2023-01-08
 and ``stofs_2d_glo.YYYYMMDD/stofs_2d_glo.*`` on and after that date. Local
 subset and processed filenames retain the ``estofs`` prefix for compatibility.

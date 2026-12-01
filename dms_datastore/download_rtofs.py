@@ -11,7 +11,7 @@ Defaults: surface elevation and full-depth temperature and salinity within
 latitude 37-39 N and longitude 236-239 E, matching download_hycom.py. Regional
 3-D fields have 40 standard depth levels and six-hourly forecasts. Original
 S3 files are downloaded temporarily, then cropped to the box; only requested
-fields and their coordinates are saved under subset/. Use --no-subset to
+fields and their coordinates are saved under raw/. Use --no-subset to
 retain original files, including bundled diagnostics and velocities.
 
 After downloads, complete fixed-PST days are regridded and interpolated hourly
@@ -645,8 +645,8 @@ def process_rtofs(
 		Directory containing rtofs.YYYYMMDD subdirectories, or one run directory.
 		Both geographic subsets and original NetCDF files can be processed.
 	processed_dir : Path, optional
-		Destination, defaulting to a processed folder beside subset, or under
-		input_dir when it is not named subset.
+		Destination, defaulting to a processed folder beside raw or subset, or
+		under input_dir when it has neither name.
 	start, end : datetime-like, optional
 		Inclusive PST calendar dates, supplied together. By default, only
 		complete days bracketed by both elevation and 3-D data are written.
@@ -706,7 +706,7 @@ def process_rtofs(
 		start, end = first_day, last_day
 		logger.info("Complete PST days: %s through %s; incomplete edge days are skipped", start.date(), end.date())
 	if processed_dir is None:
-		processed_dir = (input_dir.parent if input_dir.name == "subset" else input_dir) / "processed"
+		processed_dir = (input_dir.parent if input_dir.name in {"raw", "subset"} else input_dir) / "processed"
 	processed_dir = Path(processed_dir)
 	if vdatum_grid is None:
 		vdatum_candidates = (
@@ -1037,7 +1037,7 @@ def download_rtofs(
 	Parameters
 	----------
 	output_dir : Path
-		Parent directory; cropped files use subset/rtofs.YYYYMMDD folders.
+		Parent directory; cropped files use raw/rtofs.YYYYMMDD folders.
 		Original files use rtofs.YYYYMMDD folders when subset is False.
 	s3_downloader : S3Downloader
 		Public S3 downloader instance.
@@ -1132,7 +1132,7 @@ def download_rtofs(
 		logger.info("Subset box: latitude %s, longitude %s; full source files must be transferred", lat_bounds, lon_bounds)
 	success = True
 	for obj in selected:
-		output_path = Path(output_dir) / "subset" / obj["Key"] if subset else Path(output_dir) / obj["Key"]
+		output_path = Path(output_dir) / "raw" / obj["Key"] if subset else Path(output_dir) / obj["Key"]
 		if dry_run:
 			logger.info("%s (%d bytes)", s3_downloader.location(obj["Key"]), obj["Size"])
 		elif subset:
@@ -1239,6 +1239,8 @@ Notes:
   - Use --source nomads for operational products through forecast hour 192.
   - Default subset box is latitude 37-39 N, longitude 236-239 E (124-121 W).
   - Subset mode keeps ssh/temp/salt (+ optional velocity) and coordinates at all depths.
+  - Subsets are saved under OUTPUT/raw/rtofs.YYYYMMDD.
+  - --no-subset saves original files under OUTPUT/rtofs.YYYYMMDD.
   - S3 transfers whole files before cropping; --dry-run sizes are transfer sizes.
   - Processed output: OUTPUT/processed/rtofs_interpolated_hourly_pstYYYYMMDD.nc.
   - Point CSV output: OUTPUT/csv/forecast_rtofs_YYYYMMDD.csv per run.
@@ -1263,7 +1265,7 @@ Notes:
 @click.option("--days-back", type=click.IntRange(min=1), default=7, show_default=True, help="Number of available dates to list")
 @click.option("--process-only", is_flag=True, help="Process existing downloads without contacting NOAA")
 @click.option("--skip-processing", is_flag=True, help="Download only, without generating daily processed files")
-@click.option("--input-dir", type=click.Path(path_type=Path), help="Processing input folder")
+@click.option("--input-dir", type=click.Path(path_type=Path), help="Processing input folder; default OUTPUT/raw (OUTPUT with --no-subset)")
 @click.option("--processed-dir", type=click.Path(path_type=Path), help="Daily processed output folder")
 @click.option("--process-start", type=click.DateTime(formats=["%Y-%m-%d"]), help="First PST calendar date to process (inclusive)")
 @click.option("--process-end", type=click.DateTime(formats=["%Y-%m-%d"]), help="Last PST calendar date to process (inclusive)")
@@ -1305,7 +1307,7 @@ def download_rtofs_cli(
 	setup_logging(debug, quiet=quiet, logdir=None if dry_run else logdir)
 	downloader = NomadsDownloader() if source == "nomads" else S3Downloader()
 	processing_options = {
-		"input_dir": input_dir or (output if no_subset else output / "subset"),
+		"input_dir": input_dir or (output if no_subset else output / "raw"),
 		"processed_dir": processed_dir or output / "processed",
 		"start": process_start, "end": process_end,
 		"lat_bounds": lat_bounds, "lon_bounds": lon_bounds,

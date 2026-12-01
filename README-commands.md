@@ -150,6 +150,13 @@ moved or included automatically; move them into `raw` to include them in
 normal download processing, or use `--input-dir <etss_dir>/subset` with
 `--csv-only` or `--process-only`.
 
+`download_rtofs` saves cropped NetCDF files under
+`<rtofs_dir>/raw/rtofs.YYYYMMDD` and uses `raw` for processing by default.
+Existing `<rtofs_dir>/subset` files are not moved or included automatically;
+move them into `raw` to include them in normal download processing, or use
+`--process-only --input-dir <rtofs_dir>/subset` to process them in place.
+With `--no-subset`, original files remain under `<rtofs_dir>/rtofs.YYYYMMDD`.
+
 `download_rtma` downloads CONUS RTMA analyses from `noaa-rtma-pds`, crops
 to the RRFS/HRRR default box, and writes `YYYY/rtma_YYYYMMDD00.nc` for
 each complete Pacific civil day. Days have 23, 24 or 25 hourly records
