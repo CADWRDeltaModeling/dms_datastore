@@ -143,6 +143,13 @@ download_smscg --base-dir smscg --outfile dms_smscg_gate.csv
 download_mokelumne --fname mokelumne_flow.csv --raw-dir <mokelumne_raw_dir> --converted-dir <formatted_dir>
 ```
 
+`download_etss` saves cropped NetCDF files under
+`<etss_dir>/raw/etss.YYYYMMDD`, and reads that directory by default for
+CSV export and daily processing. Existing `<etss_dir>/subset` files are not
+moved or included automatically; move them into `raw` to include them in
+normal download processing, or use `--input-dir <etss_dir>/subset` with
+`--csv-only` or `--process-only`.
+
 `download_rtma` downloads CONUS RTMA analyses from `noaa-rtma-pds`, crops
 to the RRFS/HRRR default box, and writes `YYYY/rtma_YYYYMMDD00.nc` for
 each complete Pacific civil day. Days have 23, 24 or 25 hourly records

@@ -905,7 +905,7 @@ def download_etss_for_date(
         logger.info("%s (%.1f MiB transfer)", source_url, size / 1024 ** 2)
         if dry_run:
             continue
-        destination = Path(output_dir) / "subset" / prefix / (filename + ".nc")
+        destination = Path(output_dir) / "raw" / prefix / (filename + ".nc")
         metadata = {
             "subset_source": BASE_URL,
             "subset_source_key": "%s/%s" % (prefix, filename),
@@ -954,7 +954,7 @@ Notes:
   - ETSS products do not use PETSS exceedance levels.
   - Each cycle selects tide, storm tide, and storm surge products.
   - Storm surge uses 625 m when available, otherwise 2.5 km.
-  - Subsets are saved under OUTPUT/subset/etss.YYYYMMDD.
+  - Subsets are saved under OUTPUT/raw/etss.YYYYMMDD.
   - Point CSVs are exported unless --skip-csv is specified.
   - Daily processing uses existing subsets; --process-only does not recrop them.
 """,
@@ -1021,7 +1021,7 @@ Notes:
 @click.option("--overwrite", is_flag=True, help="Replace even a matching existing subset")
 @click.option("--skip-csv", is_flag=True, help="Download NetCDF subsets without point CSV export")
 @click.option("--csv-only", is_flag=True, help="Export all existing ETSS subsets without network access")
-@click.option("--input-dir", type=click.Path(path_type=Path), help="Subset input directory for --csv-only or --process-only; default OUTPUT/subset")
+@click.option("--input-dir", type=click.Path(path_type=Path), help="Subset input directory for --csv-only or --process-only; default OUTPUT/raw")
 @click.option("--csv-dir", type=click.Path(path_type=Path), help="CSV destination; default OUTPUT/csv")
 @click.option("--process-only", is_flag=True, help="Process existing subsets into ETSS daily files without downloading")
 @click.option("--skip-processing", is_flag=True, help="Download subsets without generating ETSS processed daily files")
@@ -1080,11 +1080,11 @@ def download_etss_cli(
                 click.echo(datetime.strptime(value, "%Y%m%d").date())
             return
         if csv_only:
-            export_existing_csvs(input_dir or output / "subset", csv_dir or output / "csv")
+            export_existing_csvs(input_dir or output / "raw", csv_dir or output / "csv")
             return
         if process_only:
             process_etss(
-                (input_dir or output / "subset"),
+                (input_dir or output / "raw"),
                 processed_dir=processed_dir or output / "processed",
                 start=process_start,
                 end=process_end,
@@ -1109,7 +1109,7 @@ def download_etss_cli(
             first += timedelta(days=1)
         if not dry_run and not skip_processing:
             process_etss(
-                output / "subset",
+                output / "raw",
                 processed_dir=processed_dir or output / "processed",
                 start=process_start,
                 end=process_end,

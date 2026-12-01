@@ -126,6 +126,13 @@ Examples
    # UCD IPM (positional dates)
    download_ucdipm 2024-01-01 2024-01-31 --stnkey 281
 
+``download_etss`` saves cropped NetCDF files under
+``<etss_dir>/raw/etss.YYYYMMDD`` and reads that directory by default for
+CSV export and daily processing. Existing ``<etss_dir>/subset`` files are not
+moved or included automatically; move them into ``raw`` to include them in
+normal download processing, or use ``--input-dir <etss_dir>/subset`` with
+``--csv-only`` or ``--process-only``.
+
 ``download_stofs2d`` uses ``estofs.YYYYMMDD/estofs.*`` before 2023-01-08
 and ``stofs_2d_glo.YYYYMMDD/stofs_2d_glo.*`` on and after that date. Local
 subset and processed filenames retain the ``estofs`` prefix for compatibility.
