@@ -17,8 +17,8 @@ retain original files, including bundled diagnostics and velocities.
 After downloads, complete fixed-PST days are regridded and interpolated hourly
 into processed/rtofs_interpolated_hourly_pstYYYYMMDD.nc. Use --process-only
 for existing downloads or --skip-processing for download-only operation.
-Each RTOFS run also produces one fixed-point NAVD88 CSV containing that run's
-full hourly surface forecast.
+Each RTOFS run also produces one fixed-point CSV containing that run's
+full hourly surface forecast. No vertical datum conversion is applied.
 """
 
 import fnmatch
@@ -278,6 +278,7 @@ def interpolate_rtofs_day(
 		if code is not None:
 			result[field].attrs["NAVO_code"] = code
 	result.temp.attrs["comment"] = "RTOFS potential temperature; not converted to in-situ temperature"
+	result.surf_el.attrs["comment"] = "RTOFS model-referenced sea surface height; no vertical datum conversion applied"
 	result.attrs = {
 		"institution": hydrography.attrs.get("institution", "National Centers for Environmental Prediction"),
 		"source": "NOAA RTOFS HYCOM forecast",
@@ -286,153 +287,6 @@ def interpolate_rtofs_day(
 		"subset_lat_bounds": list(lat_bounds), "subset_lon_bounds": list(lon_bounds),
 	}
 	return result
-
-
-def _convert_rtofs_surface_to_navd88(
-	surface, latitude, longitude, vdatum_grid, *, mask_uncovered=False,
-):
-	"""Convert MSL elevations using the NOAA datum grid.
-
-	By default missing datum coverage is an error. When ``mask_uncovered`` is
-	true, cells more than 10 km from an offset are masked and logged instead.
-	"""
-	import numpy as np
-	import xarray as xr
-	from pyproj import Transformer, network
-	from scipy.spatial import cKDTree
-
-	vdatum_grid = Path(vdatum_grid)
-	if not vdatum_grid.is_file():
-		raise FileNotFoundError(f"WCOFS vertical-datum grid not found: {vdatum_grid}")
-	with xr.open_dataset(vdatum_grid, decode_times=False) as datum_data:
-		required = {"latitude", "longitude", "navd88tomsl"}
-		missing = required.difference(datum_data.variables)
-		if missing:
-			raise ValueError(
-				f"{vdatum_grid} is missing datum variables: {sorted(missing)}"
-			)
-		datum_latitude = np.asarray(datum_data["latitude"].values, dtype=float)
-		datum_longitude = np.asarray(datum_data["longitude"].values, dtype=float)
-		navd88_to_msl = np.asarray(
-			datum_data["navd88tomsl"].values, dtype=float
-		).copy()
-		fill_value = datum_data["navd88tomsl"].attrs.get("filledvalue")
-		datum_description = datum_data["navd88tomsl"].attrs.get("long_name", "")
-
-	normalized_description = datum_description.lower()
-	if not (
-		"navd88 minus mean sea level" in normalized_description
-		or (
-			"north american vertical datum of 1988" in normalized_description
-			and "minus mean sea level" in normalized_description
-		)
-	):
-		raise ValueError(
-			f"{vdatum_grid} navd88tomsl metadata does not identify "
-			"'NAVD88 minus mean sea level'"
-		)
-	if not (
-		datum_latitude.ndim == datum_longitude.ndim == navd88_to_msl.ndim == 2
-		and datum_latitude.shape == datum_longitude.shape == navd88_to_msl.shape
-	):
-		raise ValueError(f"Invalid coordinate or offset dimensions in {vdatum_grid}")
-	if fill_value is not None:
-		navd88_to_msl[navd88_to_msl == float(fill_value)] = np.nan
-
-	latitude = np.asarray(latitude, dtype=float)
-	longitude = np.asarray(longitude, dtype=float)
-	surface = np.asarray(surface, dtype=float)
-	if latitude.ndim != 1 or longitude.ndim != 1:
-		raise ValueError("RTOFS latitude and longitude must be 1-D axes")
-	grid_lon, grid_lat = np.meshgrid(longitude, latitude)
-	if surface.ndim != 3 or surface.shape[1:] != grid_lat.shape:
-		raise ValueError("RTOFS surface shape does not match its coordinate axes")
-
-	valid_target = (
-		np.isfinite(grid_lat)
-		& np.isfinite(grid_lon)
-		& np.isfinite(surface).any(axis=0)
-	)
-	valid_datum = (
-		np.isfinite(datum_latitude)
-		& np.isfinite(datum_longitude)
-		& np.isfinite(navd88_to_msl)
-	)
-	if not valid_datum.any():
-		raise ValueError(f"No valid NAVD88 datum offsets in {vdatum_grid}")
-	network_enabled = network.is_network_enabled()
-	try:
-		network.set_network_enabled(False)
-		transformer = Transformer.from_crs(
-			"EPSG:4326", "EPSG:26910", always_xy=True
-		)
-		datum_x, datum_y = transformer.transform(
-			datum_longitude[valid_datum],
-			datum_latitude[valid_datum],
-			errcheck=True,
-		)
-		target_lon = np.where(grid_lon > 180.0, grid_lon - 360.0, grid_lon)
-		target_x, target_y = transformer.transform(
-			target_lon, grid_lat, errcheck=True
-		)
-	finally:
-		network.set_network_enabled(network_enabled)
-	datum_values = navd88_to_msl[valid_datum]
-	valid_projected = np.isfinite(datum_x) & np.isfinite(datum_y)
-	datum_points = np.column_stack(
-		(np.asarray(datum_x)[valid_projected], np.asarray(datum_y)[valid_projected])
-	)
-	datum_values = datum_values[valid_projected]
-	if not len(datum_points):
-		raise ValueError(f"No valid projected datum-grid points in {vdatum_grid}")
-
-	if np.any(valid_target & ~(np.isfinite(target_x) & np.isfinite(target_y))):
-		raise ValueError("Could not project all wet RTOFS grid cells to EPSG:26910")
-	target_points = np.column_stack(
-		(np.asarray(target_x)[valid_target], np.asarray(target_y)[valid_target])
-	)
-	if not len(target_points):
-		raise ValueError("RTOFS data has no valid wet grid cells to convert")
-
-	neighbor_count = min(4, len(datum_points))
-	distances, neighbors = cKDTree(datum_points).query(
-		target_points, k=neighbor_count
-	)
-	if neighbor_count == 1:
-		distances = distances[:, np.newaxis]
-		neighbors = neighbors[:, np.newaxis]
-	covered = distances[:, 0] <= 10000.0
-	if not covered.all():
-		count = int(np.count_nonzero(~covered))
-		message = (
-			f"No nearby datum-grid coverage for {count} wet grid cell(s) "
-			f"within 10 km in {vdatum_grid}"
-		)
-		if not mask_uncovered:
-			raise ValueError(message)
-		logger.warning("%s; masking these cells", message)
-	if not covered.any():
-		raise ValueError(f"No wet grid cells have datum-grid coverage within 10 km in {vdatum_grid}")
-
-	neighbor_values = datum_values[neighbors[covered]]
-	distances = distances[covered]
-	offsets = np.empty(len(distances), dtype=float)
-	exact = distances[:, 0] <= 1e-3
-	offsets[exact] = neighbor_values[exact, 0]
-	if (~exact).any():
-		weights = 1.0 / np.square(distances[~exact])
-		offsets[~exact] = np.sum(
-			weights * neighbor_values[~exact], axis=1
-		) / weights.sum(axis=1)
-
-	offset_grid = np.full(grid_lat.shape, np.nan, dtype=float)
-	target_offsets = np.full(len(target_points), np.nan, dtype=float)
-	target_offsets[covered] = offsets
-	offset_grid[valid_target] = target_offsets
-	if not np.isfinite(target_offsets[covered]).all():
-		raise ValueError("Could not determine a NAVD88 offset for every wet RTOFS cell")
-	# navd88tomsl is NAVD88 minus MSL; subtract it from MSL-referenced zeta.
-	return surface - offset_grid[np.newaxis, :, :]
 
 
 def _project_rtofs_grid(latitude, longitude, surface):
@@ -499,7 +353,7 @@ def _interpolate_rtofs_to_boundary(
 def _write_rtofs_point_timeseries(
 	time_index, latitude, longitude, surface, csv_dir, forecast_date,
 ):
-	"""Write one forecast's NAVD88 surface time series at the fixed UTM points."""
+	"""Write one forecast's model-referenced surface time series at fixed UTM points."""
 	import numpy as np
 	import pandas as pd
 
@@ -524,7 +378,7 @@ def _write_rtofs_point_timeseries(
 	columns = [
 		(
 			f"point_{index}_easting_{easting:.3f}_northing_{northing:.3f}"
-				"_surf_el_m_NAVD88"
+				"_surf_el_m"
 		)
 		for index, (easting, northing) in enumerate(point_xy, start=1)
 	]
@@ -546,12 +400,12 @@ def _write_rtofs_point_timeseries(
 		index_label="time_fixed_PST",
 		date_format="%Y-%m-%d %H:%M:%S",
 	)
-	logger.info("Saved NAVD88 RTOFS point time series to: %s", csv_path)
+	logger.info("Saved RTOFS point time series to: %s", csv_path)
 	return csv_path
 
 
 def _write_rtofs_run_point_timeseries(
-	surface_paths, processed_dir, forecast_date, vdatum_grid,
+	surface_paths, processed_dir, forecast_date,
 	lat_bounds, lon_bounds, lat_count, lon_count,
 ):
 	"""Interpolate one run's full forecast and write its fixed-point CSV."""
@@ -580,16 +434,13 @@ def _write_rtofs_run_point_timeseries(
 		longitudes,
 		3,
 	)["ssh"].values
-	navd88_surface = _convert_rtofs_surface_to_navd88(
-		hourly_surface, latitudes, longitudes, vdatum_grid
-	)
 	pst_times = utc_times - pd.Timedelta(hours=8)
 	csv_dir = Path(processed_dir).parent / "csv"
 	return _write_rtofs_point_timeseries(
 		pst_times,
 		latitudes,
 		longitudes,
-		navd88_surface,
+		hourly_surface,
 		csv_dir,
 		forecast_date,
 	)
@@ -635,7 +486,6 @@ def process_rtofs(
 	input_dir: Path, processed_dir: Path = None, start=None, end=None,
 	lat_bounds=LAT_LON_BOUNDS["lat"], lon_bounds=LAT_LON_BOUNDS["lon"],
 	lat_count: int = 51, lon_count: int = 38, region: str = "US_west",
-	vdatum_grid: Path = None,
 ):
 	"""Write complete hourly PST days combining downloaded RTOFS fields.
 
@@ -656,16 +506,13 @@ def process_rtofs(
 		Regular target grid sizes, default 51 by 38 from hycomschema.
 	region : {'US_west', 'US_east', 'alaska'}, optional
 		Regional 3-D product to combine with the global elevation product.
-	vdatum_grid : Path, optional
-		NOAA WCOFS datum NetCDF containing latitude, longitude, and
-		navd88tomsl. Defaults to wcofs_vdatums.nc beside processed_dir.
 
 	Returns
 	-------
 	list of Path
 		Files named rtofs_interpolated_hourly_pstYYYYMMDD.nc, with unlimited
 		24-sample time, double temp/salt/surf_el, 1-D lat/lon, and all depths.
-		One NAVD88 point time-series CSV per dated input forecast run is saved
+		One model-referenced point time-series CSV per dated input forecast run is saved
 		under processed_dir.parent / "csv"; each CSV contains the run's full
 		hourly surface forecast.
 
@@ -674,7 +521,8 @@ def process_rtofs(
 	PST is fixed UTC-8, not daylight-saving Pacific civil time. Duplicate
 	valid times prefer the newest model run. Regridding preserves missing
 	land values and does not extrapolate beyond the source grid. Existing
-	processed days are replaced atomically after successful processing.
+	processed days are replaced atomically after successful processing. Surface
+	elevation is not converted to NAVD88 or another vertical datum.
 	"""
 	import numpy as np
 	import pandas as pd
@@ -708,47 +556,10 @@ def process_rtofs(
 	if processed_dir is None:
 		processed_dir = (input_dir.parent if input_dir.name in {"raw", "subset"} else input_dir) / "processed"
 	processed_dir = Path(processed_dir)
-	if vdatum_grid is None:
-		vdatum_candidates = (
-			processed_dir.parent / "wcofs_vdatums.nc",
-			processed_dir.parent / "wcofs_vdatum.nc",
-			input_dir / "wcofs_vdatums.nc",
-			input_dir / "wcofs_vdatum.nc",
-		)
-		vdatum_grid = next(
-			(path for path in vdatum_candidates if path.is_file()), None
-		)
-		if vdatum_grid is None:
-			raise FileNotFoundError(
-				"No WCOFS datum grid found; pass --vdatum-grid with the NetCDF "
-				"containing latitude, longitude, and navd88tomsl"
-			)
-	vdatum_grid = Path(vdatum_grid)
-	if not vdatum_grid.is_file():
-		raise FileNotFoundError(f"WCOFS vertical-datum grid not found: {vdatum_grid}")
 	processed_dir.mkdir(parents=True, exist_ok=True)
 	written = []
 	for day in pd.date_range(start, end, freq="d"):
 		data = interpolate_rtofs_day(surface, hydrography, day, lat_bounds, lon_bounds, lat_count, lon_count)
-		data["surf_el"] = (
-			data["surf_el"].dims,
-			_convert_rtofs_surface_to_navd88(
-				data["surf_el"].values,
-				data["lat"].values,
-				data["lon"].values,
-				vdatum_grid,
-			),
-			dict(data["surf_el"].attrs),
-		)
-		data["surf_el"].attrs.update(
-			vertical_datum="NAVD88",
-			comment=(
-				"RTOFS sea-surface elevation assumed referenced to MSL and "
-				f"converted to NAVD88 using {vdatum_grid.name}."
-			),
-		)
-		data.attrs["vertical_datum"] = "NAVD88"
-		data.attrs["vertical_datum_grid"] = vdatum_grid.name
 		data = data.assign_coords(time=("time", np.arange(24, dtype=np.int32), dict(data.time.attrs)))
 		data.time.attrs.update(units=f"hours since {day:%Y-%m-%d} 00:00:00", calendar="proleptic_gregorian")
 		data.attrs["source_files"] = "\n".join(str(path.relative_to(input_dir)) for path in sorted(surface_paths + hydro_paths))
@@ -774,7 +585,6 @@ def process_rtofs(
 			run_surface_paths,
 			processed_dir,
 			forecast_date,
-			vdatum_grid,
 			lat_bounds,
 			lon_bounds,
 			lat_count,
@@ -1244,7 +1054,7 @@ Notes:
   - S3 transfers whole files before cropping; --dry-run sizes are transfer sizes.
   - Processed output: OUTPUT/processed/rtofs_interpolated_hourly_pstYYYYMMDD.nc.
   - Point CSV output: OUTPUT/csv/forecast_rtofs_YYYYMMDD.csv per run.
-  - Surface elevation is assumed MSL and converted to NAVD88 via --vdatum-grid.
+  - Surface elevation is model-referenced; no vertical datum conversion is applied.
   - --process-start/--process-end are PST dates (not UTC run dates).
   - Use --process-only to process existing data; --skip-processing disables processing.""",
 )
@@ -1269,7 +1079,6 @@ Notes:
 @click.option("--processed-dir", type=click.Path(path_type=Path), help="Daily processed output folder")
 @click.option("--process-start", type=click.DateTime(formats=["%Y-%m-%d"]), help="First PST calendar date to process (inclusive)")
 @click.option("--process-end", type=click.DateTime(formats=["%Y-%m-%d"]), help="Last PST calendar date to process (inclusive)")
-@click.option("--vdatum-grid", type=click.Path(path_type=Path), help="WCOFS datum NetCDF containing latitude, longitude, and navd88tomsl; defaults to <output>/wcofs_vdatums.nc")
 @click.option("--lat-count", type=click.IntRange(min=2), default=51, show_default=True, help="Regular processed-grid latitude count")
 @click.option("--lon-count", type=click.IntRange(min=2), default=38, show_default=True, help="Regular processed-grid longitude count")
 @click.option("--dry-run", is_flag=True, help="List selected source files and sizes without downloading")
@@ -1281,7 +1090,7 @@ def download_rtofs_cli(
 	date, start, end, output, forecast_steps, pattern, region, source,
 	lat_bounds, lon_bounds, no_subset, add_vel, run_type, list_dates, days_back,
 	process_only, skip_processing, input_dir, processed_dir, process_start,
-	process_end, vdatum_grid, lat_count, lon_count, dry_run, overwrite, logdir, quiet, debug,
+	process_end, lat_count, lon_count, dry_run, overwrite, logdir, quiet, debug,
 ):
 	"""Download forecast runs and/or combine complete hourly PST days."""
 	if bool(start) != bool(end):
@@ -1312,7 +1121,6 @@ def download_rtofs_cli(
 		"start": process_start, "end": process_end,
 		"lat_bounds": lat_bounds, "lon_bounds": lon_bounds,
 		"lat_count": lat_count, "lon_count": lon_count, "region": region,
-		"vdatum_grid": vdatum_grid,
 	}
 	try:
 		if process_only:
