@@ -23,7 +23,6 @@ from dms_datastore.download_rtofs import (
     ForecastStepsType,
     LAT_LON_BOUNDS,
     RTOFS_POINT_COORDS_UTM10N,
-    _convert_rtofs_surface_to_navd88,
     _interpolate_rtofs_grid,
     _interpolate_rtofs_to_boundary,
     _validate_bounds,
@@ -35,6 +34,153 @@ PRODUCT = re.compile(r"(estofs|stofs_2d_glo)\.t(\d{2})z\.conus\.west\.f(\d{3})\.
 SUBSET = re.compile(r"estofs\.t(\d{2})z\.conus\.west\.f(\d{3})\.nc$")
 STOFS_START = datetime(2023, 1, 8).date()
 logger = logging.getLogger("dms_datastore.download_stofs2d" if __name__ == "__main__" else __name__)
+
+
+def _convert_surface_to_navd88(
+	surface, latitude, longitude, vdatum_grid, *, mask_uncovered=False,
+):
+	"""Convert MSL elevations using the NOAA datum grid.
+
+	By default missing datum coverage is an error. When ``mask_uncovered`` is
+	true, cells more than 10 km from an offset are masked and logged instead.
+	"""
+	import numpy as np
+	import xarray as xr
+	from pyproj import Transformer, network
+	from scipy.spatial import cKDTree
+
+	vdatum_grid = Path(vdatum_grid)
+	if not vdatum_grid.is_file():
+		raise FileNotFoundError(f"WCOFS vertical-datum grid not found: {vdatum_grid}")
+	with xr.open_dataset(vdatum_grid, decode_times=False) as datum_data:
+		required = {"latitude", "longitude", "navd88tomsl"}
+		missing = required.difference(datum_data.variables)
+		if missing:
+			raise ValueError(
+				f"{vdatum_grid} is missing datum variables: {sorted(missing)}"
+			)
+		datum_latitude = np.asarray(datum_data["latitude"].values, dtype=float)
+		datum_longitude = np.asarray(datum_data["longitude"].values, dtype=float)
+		navd88_to_msl = np.asarray(
+			datum_data["navd88tomsl"].values, dtype=float
+		).copy()
+		fill_value = datum_data["navd88tomsl"].attrs.get("filledvalue")
+		datum_description = datum_data["navd88tomsl"].attrs.get("long_name", "")
+
+	normalized_description = datum_description.lower()
+	if not (
+		"navd88 minus mean sea level" in normalized_description
+		or (
+			"north american vertical datum of 1988" in normalized_description
+			and "minus mean sea level" in normalized_description
+		)
+	):
+		raise ValueError(
+			f"{vdatum_grid} navd88tomsl metadata does not identify "
+			"'NAVD88 minus mean sea level'"
+		)
+	if not (
+		datum_latitude.ndim == datum_longitude.ndim == navd88_to_msl.ndim == 2
+		and datum_latitude.shape == datum_longitude.shape == navd88_to_msl.shape
+	):
+		raise ValueError(f"Invalid coordinate or offset dimensions in {vdatum_grid}")
+	if fill_value is not None:
+		navd88_to_msl[navd88_to_msl == float(fill_value)] = np.nan
+
+	latitude = np.asarray(latitude, dtype=float)
+	longitude = np.asarray(longitude, dtype=float)
+	surface = np.asarray(surface, dtype=float)
+	if latitude.ndim != 1 or longitude.ndim != 1:
+		raise ValueError("RTOFS latitude and longitude must be 1-D axes")
+	grid_lon, grid_lat = np.meshgrid(longitude, latitude)
+	if surface.ndim != 3 or surface.shape[1:] != grid_lat.shape:
+		raise ValueError("RTOFS surface shape does not match its coordinate axes")
+
+	valid_target = (
+		np.isfinite(grid_lat)
+		& np.isfinite(grid_lon)
+		& np.isfinite(surface).any(axis=0)
+	)
+	valid_datum = (
+		np.isfinite(datum_latitude)
+		& np.isfinite(datum_longitude)
+		& np.isfinite(navd88_to_msl)
+	)
+	if not valid_datum.any():
+		raise ValueError(f"No valid NAVD88 datum offsets in {vdatum_grid}")
+	network_enabled = network.is_network_enabled()
+	try:
+		network.set_network_enabled(False)
+		transformer = Transformer.from_crs(
+			"EPSG:4326", "EPSG:26910", always_xy=True
+		)
+		datum_x, datum_y = transformer.transform(
+			datum_longitude[valid_datum],
+			datum_latitude[valid_datum],
+			errcheck=True,
+		)
+		target_lon = np.where(grid_lon > 180.0, grid_lon - 360.0, grid_lon)
+		target_x, target_y = transformer.transform(
+			target_lon, grid_lat, errcheck=True
+		)
+	finally:
+		network.set_network_enabled(network_enabled)
+	datum_values = navd88_to_msl[valid_datum]
+	valid_projected = np.isfinite(datum_x) & np.isfinite(datum_y)
+	datum_points = np.column_stack(
+		(np.asarray(datum_x)[valid_projected], np.asarray(datum_y)[valid_projected])
+	)
+	datum_values = datum_values[valid_projected]
+	if not len(datum_points):
+		raise ValueError(f"No valid projected datum-grid points in {vdatum_grid}")
+
+	if np.any(valid_target & ~(np.isfinite(target_x) & np.isfinite(target_y))):
+		raise ValueError("Could not project all wet RTOFS grid cells to EPSG:26910")
+	target_points = np.column_stack(
+		(np.asarray(target_x)[valid_target], np.asarray(target_y)[valid_target])
+	)
+	if not len(target_points):
+		raise ValueError("RTOFS data has no valid wet grid cells to convert")
+
+	neighbor_count = min(4, len(datum_points))
+	distances, neighbors = cKDTree(datum_points).query(
+		target_points, k=neighbor_count
+	)
+	if neighbor_count == 1:
+		distances = distances[:, np.newaxis]
+		neighbors = neighbors[:, np.newaxis]
+	covered = distances[:, 0] <= 10000.0
+	if not covered.all():
+		count = int(np.count_nonzero(~covered))
+		message = (
+			f"No nearby datum-grid coverage for {count} wet grid cell(s) "
+			f"within 10 km in {vdatum_grid}"
+		)
+		if not mask_uncovered:
+			raise ValueError(message)
+		logger.warning("%s; masking these cells", message)
+	if not covered.any():
+		raise ValueError(f"No wet grid cells have datum-grid coverage within 10 km in {vdatum_grid}")
+
+	neighbor_values = datum_values[neighbors[covered]]
+	distances = distances[covered]
+	offsets = np.empty(len(distances), dtype=float)
+	exact = distances[:, 0] <= 1e-3
+	offsets[exact] = neighbor_values[exact, 0]
+	if (~exact).any():
+		weights = 1.0 / np.square(distances[~exact])
+		offsets[~exact] = np.sum(
+			weights * neighbor_values[~exact], axis=1
+		) / weights.sum(axis=1)
+
+	offset_grid = np.full(grid_lat.shape, np.nan, dtype=float)
+	target_offsets = np.full(len(target_points), np.nan, dtype=float)
+	target_offsets[covered] = offsets
+	offset_grid[valid_target] = target_offsets
+	if not np.isfinite(target_offsets[covered]).all():
+		raise ValueError("Could not determine a NAVD88 offset for every wet RTOFS cell")
+	# navd88tomsl is NAVD88 minus MSL; subtract it from MSL-referenced zeta.
+	return surface - offset_grid[np.newaxis, :, :]
 
 
 def _product_name(day):
@@ -233,7 +379,7 @@ def _load_subsets(paths):
 def _regular_surface(data, times, latitudes, longitudes, vdatum_grid):
     """Interpolate without extrapolation, then apply NOAA NAVD88 offsets."""
     grid = _interpolate_rtofs_grid(data, ["ssh"], times, latitudes, longitudes, 1)
-    return _convert_rtofs_surface_to_navd88(
+    return _convert_surface_to_navd88(
         grid["ssh"].values, latitudes, longitudes, vdatum_grid, mask_uncovered=True
     )
 
