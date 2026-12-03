@@ -139,12 +139,6 @@ Existing ``<rtofs_dir>/subset`` files are not moved or included automatically;
 move them into ``raw`` to include them in normal download processing, or use
 ``--process-only --input-dir <rtofs_dir>/subset`` to process them in place.
 With ``--no-subset``, original files remain under ``<rtofs_dir>/rtofs.YYYYMMDD``.
-Processed RTOFS surface elevations and point CSVs retain the model's vertical
-reference; no datum grid or NAVD88 conversion is applied. New CSV column names
-end in ``_surf_el_m``, not ``_surf_el_m_NAVD88``. Previously generated files
-are not converted back automatically; regenerate them to remove old offsets.
-Regenerate all runs used together: old and new CSV column names differ.
-Comparisons with datum-referenced observations can include a datum offset.
 
 ``download_stofs2d`` uses ``estofs.YYYYMMDD/estofs.*`` before 2023-01-08
 and ``stofs_2d_glo.YYYYMMDD/stofs_2d_glo.*`` on and after that date. Local
