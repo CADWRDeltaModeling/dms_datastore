@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 CIMIS_REGISTRY = "atmospheric"
 CIMIS_AGENCY = "cimis"
 # The CIMIS network began in 1982; used as the default beginning of record.
-CIMIS_RECORD_START = date(1982, 1, 1)
+# But the default start date needs to be after 1982-06-07
+CIMIS_RECORD_START = date(1982, 6, 8)
 
 API_URL = "https://et.water.ca.gov/StationWeb/GetDataByStationNumber"
 DATA_ITEMS = {
@@ -473,7 +474,7 @@ def cimis_download(
 )
 @click.option(
     "--freq",
-    default="D",
+    default="H",
     show_default=True,
     type=click.Choice(["D", "H"], case_sensitive=False),
     help="Frequency code: D (daily) or H (hourly).",
