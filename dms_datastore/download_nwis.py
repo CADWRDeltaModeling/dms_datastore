@@ -329,7 +329,7 @@ def _build_station_query(agency_id, start, end, param=None, paramname=None, dail
     return _build_usgs_iv_query(agency_id, start, end, param=param, paramname=paramname)
 
 
-def _request_station_text(station_query, station, agency_id, param, max_attempt=3, timeout=75):
+def _request_station_text(station_query, station, agency_id, param, max_attempt=3, timeout=(30, 300)):
     """Request text from USGS with bounded retries.
 
     Parameters
@@ -344,8 +344,11 @@ def _request_station_text(station_query, station, agency_id, param, max_attempt=
         Source parameter code used in the outgoing request.
     max_attempt : int, optional
         Maximum number of request attempts.
-    timeout : int or float, optional
-        Request timeout in seconds.
+    timeout : float or tuple of float, optional
+        Request timeout in seconds, passed to ``requests``. A tuple is
+        ``(connect, read)``. The read timeout must cover the time USGS takes to
+        start answering a multi-year IV request; 2020-to-present requests have
+        been observed to take about two minutes.
 
     Returns
     -------
@@ -427,6 +430,7 @@ def download_station(
         "found": False,
         "skipped": False,
         "reason": None,
+        "error": None,
     }
 
     if os.path.exists(path) and not overwrite:
@@ -449,9 +453,10 @@ def download_station(
 
     try:
         station_html, attempt = _request_station_text(station_query, station, agency_id, param)
-    except Exception:
+    except Exception as exc:
         logger.debug(f"Station {station} query failed or produced no data")
         result["reason"] = "request_failed"
+        result["error"] = f"{type(exc).__name__}: {exc}"
         return result
 
     if daily:
@@ -540,6 +545,18 @@ def download_station(
     return result
 
 
+def _describe_failure(group):
+    """Summarize why every candidate source code for one semantic key failed."""
+    parts = []
+    for item in group:
+        code = str(item["param_code"]).zfill(5)
+        detail = item["reason"]
+        if item.get("error"):
+            detail = f"{detail} ({item['error']})"
+        parts.append(f"{code}: {detail}")
+    return "; ".join(parts)
+
+
 def nwis_download(stations, dest_dir, start, end=None, param=None, overwrite=False, max_workers=4, daily=False):
     """Download robot for NWIS.
 
@@ -622,7 +639,7 @@ def nwis_download(stations, dest_dir, start, end=None, param=None, overwrite=Fal
     else:
         logger.info("Failed query stations: ")
         for failure in final_failures:
-            logger.info(failure)
+            logger.info(f"{failure} {_describe_failure(grouped[failure])}")
 
     return results
 
