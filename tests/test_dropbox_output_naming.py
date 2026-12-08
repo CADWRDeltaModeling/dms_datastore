@@ -50,7 +50,7 @@ def test_cimis_recipe_reconciles_actual_annual_writer_outputs(tmp_path, monkeypa
     incoming.mkdir()
     repo.mkdir()
     timestamps = pd.date_range("2019-12-31", periods=48, freq="h")
-    source = incoming / "cimis_cms140_140_hourly_2019_2020.csv"
+    source = incoming / "cimis_cms140_140_2019_2020.csv"
     source.write_text(
         "datetime,HlyWindSpd.Value,HlyAirTmp.Value,HlyPrecip.Value\n"
         + "".join(f"{timestamp},1.5,59,0.0\n" for timestamp in timestamps),
