@@ -137,6 +137,7 @@ Metadata rules:
 - **Coordinates come from the registry.** The keys `lat`, `lon`, `latitude`, `longitude`, `agency_lat`, `agency_lon`, `x`, `y`, `projection_x_coordinate`, `projection_y_coordinate` raise if given literal values. The only allowed value for them is `registry_lookup`, which many recipes use explicitly. Fix wrong or missing coordinates in the registry, not in a recipe (see the `station-registry` skill).
 - **Time zone** is derived from the registry. Don't add it. The key `tz` raises if given a literal value. The only allowed value is `registry_lookup`. Fix wrong or missing time zones in the registry, not in a recipe. Typically PST is used for Bay-Delta data. Daylight savings time is never applied.
 - **Averaged values** must be clearly indicated in the metadata. Use a dedicated key (e.g., `averaging_timestamp: pre|post|center`) to specify the time window over which the values are averaged. Do not embed this information in the parameter name or filename.
+- **`unit` is hard-coded per entry** and is not read from the source file header. Do not point a recipe at files whose units vary by series (e.g. reformatted CDEC `deg_f` vs USGS `deg_c` temperature); split entries by source or use `update_repo`, which preserves headers.
 - Keep string fields lower case.
 
 When in doubt ask. Users are encourage to consult the station registry, variable definitions, and experienced colleagues rather than making ad hoc decisions in the recipe and AI should not be relied upon to resolve these ambiguities automatically.

@@ -46,6 +46,7 @@ Command Help Shortcuts
    download_smscg --help
    compare_directories --help
    populate_repo --help
+   populate_core_series --help
    station_info --help
    reformat --help
    auto_screen --help

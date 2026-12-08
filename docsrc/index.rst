@@ -21,6 +21,7 @@ mostly focused on environmental data for the Bay-Delta.
    repo_data_usage
    dropbox
    automatic_ingestion
+   core_series
    Local Caching <notebooks/cache.ipynb>
    download_data
    commands

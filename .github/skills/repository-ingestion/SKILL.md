@@ -106,6 +106,12 @@ Sampling plus splicing converges slowly after changes that alter old values broa
 
 ## Rules
 
+- Downloaders log per-station failures and swallow thread exceptions, so a run that returns normally proves nothing. Check the files written (see `populate_core_series.check_core_series`).
+- `rationalize_time_partitions` raises when its glob matches no files; guard the call after a short-window download.
+- A short lookback tail must not replace a repo shard: use `update_repo --freq-mismatch quarantine`.
+- Formatted units are not standardized: CDEC temperature is `deg_f`, USGS temperature is `deg_c`. Anything that must declare a unit per entry (a dropbox recipe) cannot safely re-ingest formatted files; use `update_repo`, which keeps headers.
+- `update_repo` and `update_flagged_data` accept any directory as the repo, which makes a practice repo an ordinary directory.
+- Frequent core series (`populate_core_series`, `docsrc/core_series.rst`) stage in `repo_staging_auto/core`, never in `repo_staging_auto/continuous`.
 - Long ingestion runs use the log-and-quarantine pattern: a bad file is logged and quarantined rather than aborting the run or being silently skipped.
 - Everything landing in `screened` must be regular. Fix the upstream cause of irregularity rather than disabling `force_regular` downstream.
 - Structures data is legitimately irregular and lives in the `structures` repository.

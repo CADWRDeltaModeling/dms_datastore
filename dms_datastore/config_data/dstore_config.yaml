@@ -4,6 +4,7 @@ variable_definitions: variables.csv
 sublocations: station_subloc.csv
 ncro_inventory: ncro_inventory_full.csv
 daily_data_manifest: daily_data_manifest.csv
+core_data_manifest: core_data_manifest.csv
 dropbox_daily: dropbox_daily.yaml
 file_deletion_list: non_15_min_files_checked.txt
 compare_excepts_formatted: compare_excepts_formatted.txt
