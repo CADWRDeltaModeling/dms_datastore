@@ -68,6 +68,7 @@ def test_read_manifest_rejects_invalid(tmp_path, text, match):
         pcs.read_core_manifest(_manifest(tmp_path, text))
 
 
+@pytest.mark.integration
 def test_shipped_manifest_is_valid_and_routable():
     df = pcs.read_core_manifest("core_data_manifest")
     assert {"critical", "important"} == set(df["priority"])
@@ -111,6 +112,7 @@ def test_plan_rejects_agency_without_sequence():
         pcs.resolve_download_plan(df, registry=REGISTRY)
 
 
+@pytest.mark.integration
 def test_cdec_request_keeps_registry_agency_id_for_ncro_backup():
     rows = pd.DataFrame({"station_id": ["bac"], "param": ["ec"], "subloc": ["default"]})
     request = pcs.build_source_request(rows, "cdec")
