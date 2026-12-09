@@ -443,7 +443,7 @@ def process_cvp_flow(sdate, edate, outdir):
     cvp = read_ts_repo(station_id='trp', variable='flow', start=sdate, end=edate, repo='daily_formatted')
     cvp = cvp.interpolate()
     cvp = cvp.asfreq('D').to_period()
-    cvp = rhistinterp(cvp+10, minutes(15), lowbound=0.0, p=6, maxiter=10) - 20
+    cvp = rhistinterp(cvp+10, minutes(15), lowbound=0.0, p=6, maxiter=10) - 10
     cvp = cvp.clip(lower=0.0)[sdate:edate]
 
     if cvp.isnull().sum().sum() > 0:
