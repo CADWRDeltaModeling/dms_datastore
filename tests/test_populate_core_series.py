@@ -20,6 +20,20 @@ REGISTRY = pd.DataFrame(
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_repo_roots(monkeypatch, tmp_path):
+    # repo_config() requires the configured root to exist; stub it so the tests do
+    # not depend on the network repo being reachable.
+    root = tmp_path / "repo_root"
+    root.mkdir()
+    for name in ("formatted", "raw"):
+        spec = dict(dstore_config.config["repos"][name])
+        spec["root"] = str(root)
+        spec.pop("alt", None)
+        monkeypatch.setitem(dstore_config.config["repos"], name, spec)
+    monkeypatch.setattr(dstore_config, "_repo_cache", None)
+
+
 def _manifest(tmp_path, text):
     path = tmp_path / "manifest.csv"
     path.write_text(text)
@@ -198,7 +212,9 @@ def test_nwis_batches_continue_when_some_answer(monkeypatch):
 def test_nwis_fallback_renames_file_to_registry_agency_id(tmp_path, monkeypatch):
     registry = dstore_config.repo_registry("formatted").set_index("station_id")
     nwis_id, agency_id = registry.loc["ryf", "nwis_id"], registry.loc["ryf", "agency_id"]
-    path = tmp_path / f"usgs_ryf_{nwis_id}_flow_2026_9999.csv"
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    path = raw / f"usgs_ryf_{nwis_id}_flow_2026_9999.csv"
 
     def fake(source, request, dest, start, overwrite):
         assert request.agency_id.tolist()[0] == str(nwis_id)
@@ -207,8 +223,8 @@ def test_nwis_fallback_renames_file_to_registry_agency_id(tmp_path, monkeypatch)
 
     monkeypatch.setattr(pcs, "_run_downloader", fake)
     rows = pd.DataFrame({"station_id": ["ryf"], "param": ["flow"], "subloc": ["default"]})
-    pcs._download_nwis_fallback(rows, str(tmp_path), START, True)
-    assert [p.name for p in tmp_path.iterdir()] == [f"usgs_ryf_{agency_id}_flow_2026_9999.csv"]
+    pcs._download_nwis_fallback(rows, str(raw), START, True)
+    assert [p.name for p in raw.iterdir()] == [f"usgs_ryf_{agency_id}_flow_2026_9999.csv"]
 
 
 def test_nwis_fallback_skips_stations_without_nwis_id(tmp_path, monkeypatch):
