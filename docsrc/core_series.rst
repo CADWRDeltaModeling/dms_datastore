@@ -82,12 +82,20 @@ backup file names the same series. Stations without a ``cdec_id`` have no backup
 skipped with a warning. Dates before a source becomes preferred follow
 ``source_availability.csv``.
 
+NWIS requests run one at a time, critical series first, in batches of 8 series. The agent's
+network resets connections when NWIS is queried in a burst, so a run stops asking NWIS after
+two consecutive batches with no answer. Rows still missing are requested again
+(``--retries``, default 2). Rows for ``usbr`` stations that CDEC did not supply are then
+requested from NWIS through the registry ``nwis_id``; those files are renamed to the
+registry ``agency_id`` so they stay one series with the repository's converted files.
+
 Priority and failure
 --------------------
 
 The downloaders log failures for individual stations rather than raising, so
 ``populate_core_series`` checks the files it actually wrote: each row needs a raw file
-(from any source in its sequence) with a valid value on or after the start time.
+(from any source in its sequence) with at least 15 valid values on or after the start
+time, the same threshold ``reformat`` applies before it drops a file.
 
 * ``--fail-on critical`` (default): the command raises ``RuntimeError`` if a critical
   row has no recent data. Missing ``important`` rows are logged as warnings and the run
@@ -106,9 +114,12 @@ Command
 Programmatic use goes through ``dms_datastore.populate_core_series.populate_core_series``.
 Its steps are: read and validate the manifest, group rows by source from the registry,
 download from ``start`` (default ``lookback_days`` before today) with overwrite on,
-rationalize DES instrument files, clip file names to the data extent with
+retry NWIS rows and fall back to NWIS for ``usbr`` rows, rationalize DES instrument files
+with the generic rule (the explicit rules in ``des_rationalize_cfg.yaml`` name historical
+files that a short window does not contain), clip file names to the data extent with
 ``revise_filename_syear_eyear``, and check completeness. It returns the manifest rows
-that have no recent data.
+that have no recent data. The command writes any failure to its log file as well as the
+console.
 
 .. code-block:: bash
 
@@ -164,5 +175,7 @@ Known limits
   sublocation is chosen.
 * A manifest row whose series the provider never publishes (for example a station with
   no temperature sensor) logs a warning on every run if it is ``important``.
+* ``von`` temperature has no data at USGS or CDEC and ``sjw`` flow has none at CDEC, so
+  both are ``important`` until a source is confirmed.
 * The completeness check uses the start time as the freshness threshold, so a series that
   is only stale by a few hours passes.

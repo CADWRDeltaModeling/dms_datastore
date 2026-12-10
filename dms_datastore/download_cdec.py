@@ -54,6 +54,47 @@ def filter_sublocation_sensor_codes(stations):
     return stations.loc[stations.src_var_id.isin(lower_sensor_codes) | ~lower, :]
 
 
+def _count_valid_values(station_text):
+    """Count rows of a CDEC CSV response whose VALUE field is numeric."""
+    nvalid = 0
+    for line in station_text.splitlines()[1:]:
+        fields = line.split(",")
+        if len(fields) > 6:
+            try:
+                float(fields[6])
+            except ValueError:
+                continue
+            nvalid += 1
+    return nvalid
+
+
+def _finalize_sensor_files(results):
+    """Write one file per output path from the sensor response with the most valid values.
+
+    Several sensor codes (e.g. temperature 25 in degF and 146 in degC) map to one
+    output file, so each is first written to a private part file by its own thread.
+    """
+    by_path = {}
+    for result in results:
+        if result is not None and result.get("part_path"):
+            by_path.setdefault(result["path"], []).append(result)
+
+    for path, group in by_path.items():
+        group = sorted(group, key=lambda r: (-r["n_valid"], str(r["param_code"])))
+        best = group[0]
+        os.replace(best["part_path"], path)
+        for other in group[1:]:
+            os.remove(other["part_path"])
+        if len(group) > 1:
+            logger.info(
+                "Sensor codes %s share %s; kept %s (%d valid values)",
+                [r["param_code"] for r in group],
+                os.path.basename(path),
+                best["param_code"],
+                best["n_valid"],
+            )
+
+
 def download_station_data(
     row, dest_dir, start, end, endfile, param, overwrite, freq
 ):
@@ -136,8 +177,11 @@ def download_station_data(
             if (station_html.startswith("Title") and len(station_html) > 16) or (
                 station_html.startswith("STATION_ID") and len(station_html) > 90
             ):
-                with open(path, "w") as f:
+                part_path = f"{path}.{z}.part"
+                with open(part_path, "w") as f:
                     f.write(station_html)
+                result["part_path"] = part_path
+                result["n_valid"] = _count_valid_values(station_html)
                 logger.debug("Found, duration code: %s", dur)
                 found = True
                 result["found"] = True
@@ -192,6 +236,8 @@ def cdec_download(
                 results.append(future.result())
             except Exception as e:
                 logger.error(f"Exception occurred during download: {e}")
+
+    _finalize_sensor_files(results)
 
     grouped = {}
     for result in results:

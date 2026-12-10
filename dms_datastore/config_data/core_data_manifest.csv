@@ -4,7 +4,8 @@
 # subloc: 'default' unless the series is distinguished (upper/lower).
 station_id,param,subloc,priority
 # --- Boundary conditions and other required series (critical) ---
-von,temp,default,critical
+# von temp: no data at USGS or CDEC (checked 2026-12); promote to critical once a source exists.
+von,temp,default,important
 yby,flow,default,critical
 afo,flow,default,critical
 afo,temp,default,critical
@@ -18,7 +19,8 @@ lis,temp,default,critical
 ver,temp,default,critical
 mkn,temp,default,critical
 dsj,flow,default,critical
-sjw,flow,default,critical
+# sjw flow: CDEC has none; NWIS 11337190 is tried as a fallback. Promote to critical once confirmed.
+sjw,flow,default,important
 sjw,ec,default,critical
 fpt,flow,default,critical
 srv,flow,default,critical

@@ -11,9 +11,10 @@ chosen from the station registry. It does not reformat.
 
 Workflow:
     populate_core_series -> core raw -> reformat -> core formatted
-        -> dropbox (practice repo, then repo) -> auto_screen -> screened
+        -> update_repo -> auto_screen -> update_flagged_data -> screened
 
-The core directories must stay separate from ``repo_staging_auto``.
+The core directories live in ``repo_staging_auto/core``, apart from the bulk
+``repo_staging_auto/continuous`` tree.
 """
 
 import glob
@@ -65,6 +66,21 @@ AGENCY_SOURCES = {
 
 # Fixed processing order; cdec is last so it can carry the ncro backup requests.
 SOURCE_ORDER = ("usgs", "des", "ncro", "cdec")
+
+# NWIS drops connections from the agent when requests arrive in a burst, so it runs
+# serially in small batches and gives up after consecutive batches get nothing.
+NWIS_MAX_WORKERS = 1
+NWIS_BATCH_SERIES = 8
+NWIS_MAX_FAILED_BATCHES = 2
+
+# Sources whose failures are usually transient and worth another pass.
+RETRY_SOURCES = ("usgs",)
+
+# Registry agencies whose rows may fall back to NWIS through the registry nwis_id.
+NWIS_FALLBACK_AGENCIES = ("usbr",)
+
+# Same threshold reformat applies; fewer valid values and the file is dropped.
+MIN_VALID_VALUES = 15
 
 # Source name used in variable_mappings.csv.
 _MAPPING_SOURCE = {"usgs": "usgs", "cdec": "cdec", "des": "dwr_des", "ncro": "ncro"}
@@ -215,15 +231,47 @@ def build_source_request(rows, source):
 
 def _run_downloader(source, request, dest, start, overwrite):
     if source == "usgs":
-        nwis_download(request, dest, start, None, param=None, overwrite=overwrite)
-    elif source == "cdec":
-        cdec_download(request, dest, start, None, param=None, overwrite=overwrite)
-    elif source == "des":
-        des_download(request, dest, start, None, param=None, overwrite=overwrite)
-    elif source == "ncro":
-        ncro_download(request, dest, start, None, param=None, overwrite=overwrite)
-    else:
-        raise ValueError(f"Unknown source: {source}")
+        return nwis_download(
+            request, dest, start, None, param=None, overwrite=overwrite,
+            max_workers=NWIS_MAX_WORKERS,
+        )
+    if source == "cdec":
+        return cdec_download(request, dest, start, None, param=None, overwrite=overwrite)
+    if source == "des":
+        return des_download(request, dest, start, None, param=None, overwrite=overwrite)
+    if source == "ncro":
+        return ncro_download(request, dest, start, None, param=None, overwrite=overwrite)
+    raise ValueError(f"Unknown source: {source}")
+
+
+def _critical_first(request, rows):
+    """Order request rows so critical series are asked for before important ones."""
+    priority = rows[["station_id", "param", "subloc", "priority"]]
+    ranked = request.merge(priority, on=["station_id", "param", "subloc"], how="left")
+    ranked["_rank"] = (ranked["priority"] != "critical").astype(int)
+    return ranked.sort_values("_rank", kind="stable").drop(columns=["_rank"])
+
+
+def _download_nwis_batched(request, dest, start, overwrite):
+    """Run NWIS requests in batches of series, stopping once NWIS stops answering."""
+    keys = list(zip(request["station_id"], request["param"], request["subloc"]))
+    unique = list(dict.fromkeys(keys))
+    failed_batches = 0
+    for i in range(0, len(unique), NWIS_BATCH_SERIES):
+        batch = set(unique[i : i + NWIS_BATCH_SERIES])
+        batch_rows = request.loc[[k in batch for k in keys]]
+        results = _run_downloader("usgs", batch_rows, dest, start, overwrite) or []
+        answered = any(r and r.get("found") for r in results)
+        refused = any(r and r.get("reason") == "request_failed" for r in results)
+        failed_batches = failed_batches + 1 if refused and not answered else 0
+        if failed_batches >= NWIS_MAX_FAILED_BATCHES:
+            remaining = len(unique) - (i + NWIS_BATCH_SERIES)
+            logger.error(
+                "NWIS not answering after %d consecutive batches; skipping %d more series",
+                failed_batches,
+                max(remaining, 0),
+            )
+            return
 
 
 def _download_source(source, rows, dest, start, overwrite):
@@ -231,6 +279,8 @@ def _download_source(source, rows, dest, start, overwrite):
     if request.empty:
         logger.warning("No %s requests remain after registry resolution", source)
         return
+    if source == "usgs":
+        request = _critical_first(request, rows)
     availability = _load_source_availability(
         dstore_config.config_file("source_availability")
     )
@@ -240,15 +290,50 @@ def _download_source(source, rows, dest, start, overwrite):
         logger.info(
             "Dispatching %d rows to %s from %s", len(group), source, effective_start
         )
-        _run_downloader(source, group, dest, effective_start, overwrite)
+        if source == "usgs":
+            _download_nwis_batched(group, dest, effective_start, overwrite)
+        else:
+            _run_downloader(source, group, dest, effective_start, overwrite)
+
+
+def _download_nwis_fallback(rows, dest, start, overwrite):
+    """Request NWIS through the registry ``nwis_id`` for rows no other source supplied.
+
+    NWIS names files by the id it was queried with, so files are renamed to the
+    registry ``agency_id`` to stay one series with the converted repo files.
+    """
+    registry = dstore_config.repo_registry("formatted").set_index("station_id")
+    nwis_id = registry["nwis_id"].astype(str).str.strip()
+    request = normalize_station_request(
+        stationframe=rows[["station_id", "param", "subloc"]], default_subloc="default"
+    )
+    request["agency_id"] = request["station_id"].map(nwis_id)
+    request = request.loc[request["agency_id"].str.fullmatch(r"\d+", na=False)].copy()
+    if request.empty:
+        return
+    request["src_site_id"] = request["agency_id"]
+    request = attach_src_var_id(
+        request, dstore_config.config_file("variable_mappings"), source="usgs"
+    )
+    logger.info("NWIS fallback for %d series", len(request))
+    results = _run_downloader("usgs", request, dest, start, overwrite) or []
+    for result in results:
+        if not (result and result.get("found")):
+            continue
+        station = result["station"]
+        folder, name = os.path.split(result["path"])
+        renamed = name.replace(
+            f"_{nwis_id[station]}_", f"_{registry.loc[station, 'agency_id']}_", 1
+        ).lower()
+        os.replace(result["path"], os.path.join(folder, renamed))
 
 
 # ---------------------------------------------------------------------
 # Completeness
 # ---------------------------------------------------------------------
-def check_core_series(df, dest, start):
+def check_core_series(df, dest, start, min_valid=MIN_VALID_VALUES):
     """
-    Find manifest rows with no raw data on or after ``start``.
+    Find manifest rows without enough raw data on or after ``start``.
 
     Downloaders log and swallow per-station failures, so completeness must be
     checked from the files actually written.
@@ -260,27 +345,72 @@ def check_core_series(df, dest, start):
     dest : str
         Raw directory that was populated.
     start : pandas.Timestamp
-        Earliest acceptable last valid time.
+        Earliest time that counts.
+    min_valid : int, default 15
+        Valid values a single file needs on or after ``start``; the threshold
+        ``reformat`` applies, so a row that passes is not dropped later.
 
     Returns
     -------
     pandas.DataFrame
-        Manifest rows without a file (from any source) holding data at or after ``start``.
+        Manifest rows without a file (from any source) meeting ``min_valid``.
     """
     fresh = set()
     for fname in glob.glob(os.path.join(dest, "*.csv")):
         meta = interpret_fname(os.path.basename(fname), repo="raw")
         try:
             ts = read_ts(fname, force_regular=False)
-            last = ts.last_valid_index()
+            nvalid = int(ts.iloc[:, 0].loc[ts.index >= start].notna().sum())
         except Exception:
             logger.exception("Unable to read %s while checking completeness", fname)
             continue
-        if last is not None and last >= start:
+        if nvalid >= min_valid:
             fresh.add((meta["station_id"], meta.get("subloc") or "default", meta["param"]))
 
     keys = list(zip(df["station_id"], df["subloc"], df["param"]))
     return df.loc[[k not in fresh for k in keys]].reset_index(drop=True)
+
+
+def _guarded_download(source, rows, dest, start, overwrite):
+    try:
+        _download_source(source, rows, dest, start, overwrite)
+    except Exception:
+        # Remaining sources still run; absent data is caught by the completeness check.
+        logger.exception("Download from %s failed", source)
+
+
+def _retry_missing(df, missing, dest, start, overwrite, retries):
+    """Re-request rows still missing from the sources in `RETRY_SOURCES`."""
+    for attempt in range(1, retries + 1):
+        if missing.empty:
+            break
+        retry_plan = resolve_download_plan(missing)
+        retry_sources = [s for s in RETRY_SOURCES if s in retry_plan]
+        if not retry_sources:
+            break
+        logger.info("Retry %d of %d for %d rows", attempt, retries, len(missing))
+        for source in retry_sources:
+            _guarded_download(source, retry_plan[source], dest, start, overwrite)
+        missing = check_core_series(df, dest, start)
+    return missing
+
+
+def _fallback_missing(df, missing, dest, start, overwrite):
+    """Try NWIS for usbr rows that cdec did not supply."""
+    if missing.empty:
+        return missing
+    rows = resolve_download_plan(missing).get("cdec")
+    if rows is None:
+        return missing
+    rows = rows.loc[rows["agency"].isin(NWIS_FALLBACK_AGENCIES)]
+    if rows.empty:
+        return missing
+    try:
+        _download_nwis_fallback(rows, dest, start, overwrite)
+    except Exception:
+        logger.exception("NWIS fallback failed")
+        return missing
+    return check_core_series(df, dest, start)
 
 
 # ---------------------------------------------------------------------
@@ -293,14 +423,16 @@ def populate_core_series(
     lookback_days=7,
     overwrite=True,
     fail_on="critical",
+    retries=2,
 ):
     """
     Populate core raw series from the manifest.
 
     Steps: validate the manifest; resolve each station's download sources from
-    the registry (ncro rows also go to cdec as backup); download; rationalize DES
-    instrument files; clip filenames to the data extent; check that every row has
-    recent data.
+    the registry (ncro rows also go to cdec as backup); download, with NWIS run
+    serially, critical series first; retry rows NWIS did not supply; fall back to
+    NWIS for usbr rows cdec did not supply; rationalize DES instrument files; clip
+    filenames to the data extent; check that every row has enough recent data.
 
     Parameters
     ----------
@@ -316,6 +448,8 @@ def populate_core_series(
         Replace existing files so recent revisions are picked up.
     fail_on : {"critical", "any"}
         Rows whose absence raises. Other missing rows are logged and the run continues.
+    retries : int, default 2
+        Extra passes over rows still missing from NWIS.
 
     Returns
     -------
@@ -325,12 +459,14 @@ def populate_core_series(
     Raises
     ------
     ValueError
-        For a bad ``dest``, ``fail_on`` or manifest.
+        For a bad ``dest``, ``fail_on``, ``retries`` or manifest.
     RuntimeError
         If rows selected by ``fail_on`` have no recent data.
     """
     if fail_on not in FAIL_ON_CHOICES:
         raise ValueError(f"fail_on must be one of {FAIL_ON_CHOICES}, got {fail_on!r}")
+    if retries < 0:
+        raise ValueError(f"retries must be >= 0, got {retries}")
     if not os.path.exists(dest):
         raise ValueError(f"Destination directory does not exist: {dest}")
 
@@ -343,20 +479,24 @@ def populate_core_series(
 
     plan = resolve_download_plan(df)
     for source, rows in plan.items():
-        try:
-            _download_source(source, rows, dest, start, overwrite)
-        except Exception:
-            # Remaining sources still run; absent data is caught by the check below.
-            logger.exception("Download from %s failed", source)
+        _guarded_download(source, rows, dest, start, overwrite)
+
+    missing = check_core_series(df, dest, start)
+    missing = _retry_missing(df, missing, dest, start, overwrite, retries)
+    _fallback_missing(df, missing, dest, start, overwrite)
 
     if "des" in plan and glob.glob(os.path.join(dest, "des*_*.csv")):
-        rationalize_time_partitions(
-            "des*_*.csv",
-            spec="des_rationalize_time_spec",
-            root_dir=dest,
-            dry_run=False,
-            warn_on_remaining_overlap=True,
-        )
+        try:
+            # A short window does not contain the files the explicit des rules name.
+            rationalize_time_partitions(
+                "des*_*.csv",
+                spec="generic",
+                root_dir=dest,
+                dry_run=False,
+                warn_on_remaining_overlap=True,
+            )
+        except Exception:
+            logger.exception("DES rationalize failed; DES files left as downloaded")
 
     logger.info("Revising filenames based on actual data extent")
     revise_filename_syear_eyear(os.path.join(dest, "*.csv"))
@@ -403,11 +543,20 @@ def populate_core_series(
     show_default=True,
     help="Missing rows that fail the run; the rest are logged.",
 )
+@click.option(
+    "--retries",
+    default=2,
+    type=int,
+    show_default=True,
+    help="Extra passes over rows still missing from NWIS.",
+)
 @click.option("--logdir", type=click.Path(path_type=Path), default="logs")
 @click.option("--debug", is_flag=True)
 @click.option("--quiet", is_flag=True)
 @click.help_option("-h", "--help")
-def populate_core_series_cli(manifest, dest, start, lookback_days, fail_on, logdir, debug, quiet):
+def populate_core_series_cli(
+    manifest, dest, start, lookback_days, fail_on, retries, logdir, debug, quiet
+):
     """Populate core raw time series from MANIFEST (path or label)."""
     level, console = resolve_loglevel(debug=debug, quiet=quiet)
     configure_logging(
@@ -417,13 +566,19 @@ def populate_core_series_cli(manifest, dest, start, lookback_days, fail_on, logd
         logdir=logdir,
         logfile_prefix="populate_core_series",
     )
-    populate_core_series(
-        manifest=manifest,
-        dest=dest,
-        start=pd.to_datetime(start) if start else None,
-        lookback_days=lookback_days,
-        fail_on=fail_on,
-    )
+    try:
+        populate_core_series(
+            manifest=manifest,
+            dest=dest,
+            start=pd.to_datetime(start) if start else None,
+            lookback_days=lookback_days,
+            fail_on=fail_on,
+            retries=retries,
+        )
+    except Exception:
+        # The traceback otherwise reaches only the console, not the log file.
+        logger.exception("populate_core_series failed")
+        raise
 
 
 if __name__ == "__main__":

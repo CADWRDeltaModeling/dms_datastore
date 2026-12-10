@@ -1,7 +1,62 @@
 import pandas as pd
 
+from dms_datastore import download_cdec
 from dms_datastore.download_cdec import filter_sublocation_sensor_codes
 from dms_datastore.process_station_variable import attach_subloc
+
+
+HEADER = "STATION_ID,DURATION,SENSOR_NUMBER,SENSOR_TYPE,DATE TIME,OBS DATE,VALUE,DATA_FLAG,UNITS\n"
+
+
+def _response(sensor, value, unit, n=4):
+    rows = "".join(
+        f"GSS,E,{sensor},TEMP,20261203 {i:02d}00,20261203 {i:02d}00,{value}, ,{unit}\n"
+        for i in range(n)
+    )
+    return HEADER + rows
+
+
+class _Resp:
+    def __init__(self, text):
+        self.text = text
+
+
+def _two_sensor_request():
+    return pd.DataFrame(
+        {
+            "station_id": ["gss", "gss"],
+            "param": ["temp", "temp"],
+            "subloc": ["default", "default"],
+            "agency_id": ["gss", "gss"],
+            "src_site_id": ["GSS", "GSS"],
+            "src_var_id": ["25", "146"],
+        }
+    )
+
+
+def test_sensors_sharing_a_file_keep_the_one_with_data(tmp_path, monkeypatch):
+    responses = {
+        "SensorNums=25": _response(25, "---", "DEG F"),
+        "SensorNums=146": _response(146, "11.4", "DEG C"),
+    }
+
+    def fake_get(url, *args, **kwargs):
+        return _Resp(next(v for k, v in responses.items() if k in url))
+
+    monkeypatch.setattr(download_cdec.requests, "get", fake_get)
+    download_cdec.cdec_download(
+        _two_sensor_request(), str(tmp_path), pd.Timestamp("2026-12-03"), overwrite=True
+    )
+
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert files == ["cdec_gss_gss_temp_2026_9999.csv"]
+    text = (tmp_path / files[0]).read_text()
+    assert text == responses["SensorNums=146"]
+
+
+def test_count_valid_values_ignores_missing_markers():
+    text = _response(25, "---", "DEG F") + _response(146, "11.4", "DEG C", n=3).split("\n", 1)[1]
+    assert download_cdec._count_valid_values(text) == 3
 
 
 def test_filter_sublocation_sensor_codes_keeps_global_lower_sensor_codes():

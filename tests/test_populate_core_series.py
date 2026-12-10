@@ -131,12 +131,92 @@ def test_run_downloader_dispatches_by_source(monkeypatch):
         ("ncro_download", "ncro"),
     ]:
         monkeypatch.setattr(
-            pcs, name, lambda request, dest, start, end, param, overwrite, s=source: calls.append(s)
+            pcs, name,
+            lambda request, dest, start, end, param, overwrite, s=source, **kw: calls.append(s),
         )
         pcs._run_downloader(source, None, "d", START, True)
     assert calls == ["usgs", "cdec", "des", "ncro"]
     with pytest.raises(ValueError, match="Unknown source"):
         pcs._run_downloader("nope", None, "d", START, True)
+
+
+def test_nwis_runs_with_one_worker_and_others_keep_their_default(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(pcs, "nwis_download", lambda *a, **kw: seen.update(nwis=kw))
+    monkeypatch.setattr(pcs, "cdec_download", lambda *a, **kw: seen.update(cdec=kw))
+    pcs._run_downloader("usgs", None, "d", START, True)
+    pcs._run_downloader("cdec", None, "d", START, True)
+    assert seen["nwis"]["max_workers"] == 1
+    assert "max_workers" not in seen["cdec"]
+
+
+def test_critical_series_are_requested_first():
+    rows = pd.DataFrame(
+        {
+            "station_id": ["a", "b", "c"],
+            "param": "ec",
+            "subloc": "default",
+            "priority": ["important", "critical", "important"],
+        }
+    )
+    request = rows[["station_id", "param", "subloc"]]
+    assert pcs._critical_first(request, rows).station_id.tolist() == ["b", "a", "c"]
+
+
+def _series_request(n):
+    return pd.DataFrame(
+        {"station_id": [f"s{i}" for i in range(n)], "param": "ec", "subloc": "default"}
+    )
+
+
+def test_nwis_batches_stop_after_consecutive_refusals(monkeypatch):
+    batches = []
+
+    def refuse(source, request, dest, start, overwrite):
+        batches.append(len(request))
+        return [{"found": False, "reason": "request_failed"}]
+
+    monkeypatch.setattr(pcs, "_run_downloader", refuse)
+    pcs._download_nwis_batched(_series_request(40), "d", START, True)
+    assert batches == [pcs.NWIS_BATCH_SERIES] * pcs.NWIS_MAX_FAILED_BATCHES
+
+
+def test_nwis_batches_continue_when_some_answer(monkeypatch):
+    calls = []
+
+    def alternate(source, request, dest, start, overwrite):
+        calls.append(1)
+        if len(calls) % 2:
+            return [{"found": False, "reason": "request_failed"}]
+        return [{"found": True}]
+
+    monkeypatch.setattr(pcs, "_run_downloader", alternate)
+    pcs._download_nwis_batched(_series_request(40), "d", START, True)
+    assert len(calls) == 5
+
+
+def test_nwis_fallback_renames_file_to_registry_agency_id(tmp_path, monkeypatch):
+    registry = dstore_config.repo_registry("formatted").set_index("station_id")
+    nwis_id, agency_id = registry.loc["ryf", "nwis_id"], registry.loc["ryf", "agency_id"]
+    path = tmp_path / f"usgs_ryf_{nwis_id}_flow_2026_9999.csv"
+
+    def fake(source, request, dest, start, overwrite):
+        assert request.agency_id.tolist()[0] == str(nwis_id)
+        path.write_text("x")
+        return [{"found": True, "station": "ryf", "path": str(path)}]
+
+    monkeypatch.setattr(pcs, "_run_downloader", fake)
+    rows = pd.DataFrame({"station_id": ["ryf"], "param": ["flow"], "subloc": ["default"]})
+    pcs._download_nwis_fallback(rows, str(tmp_path), START, True)
+    assert [p.name for p in tmp_path.iterdir()] == [f"usgs_ryf_{agency_id}_flow_2026_9999.csv"]
+
+
+def test_nwis_fallback_skips_stations_without_nwis_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        pcs, "_run_downloader", lambda *a, **k: pytest.fail("no request expected")
+    )
+    rows = pd.DataFrame({"station_id": ["cll"], "param": ["ec"], "subloc": ["default"]})
+    pcs._download_nwis_fallback(rows, str(tmp_path), START, True)
 
 
 # ---------------------------------------------------------------------
@@ -157,27 +237,46 @@ def test_check_counts_backup_source_and_flags_stale(tmp_path):
     assert missing.station_id.tolist() == ["von", "ryf"]
 
 
+def test_check_requires_enough_valid_values(tmp_path):
+    idx = pd.date_range("2026-01-02", periods=10, freq="h")
+    df = pd.DataFrame({"value": np.arange(10.0)}, index=idx)
+    df.index.name = "datetime"
+    write_ts_csv(df, tmp_path / "usgs_von_11425500_ec_2026_9999.csv", metadata=META, chunk_years=False)
+    manifest = pd.DataFrame(
+        {"station_id": ["von"], "param": "ec", "subloc": "default", "priority": "critical"}
+    )
+    assert len(pcs.check_core_series(manifest, str(tmp_path), START)) == 1
+    assert pcs.check_core_series(manifest, str(tmp_path), START, min_valid=10).empty
+
+
 @pytest.fixture
 def core_run(tmp_path, monkeypatch):
     """Run populate_core_series with fake downloads writing the given raw files."""
     orig = pcs.resolve_download_plan
     monkeypatch.setattr(pcs, "resolve_download_plan", lambda df: orig(df, registry=REGISTRY))
     monkeypatch.setattr(pcs, "rationalize_time_partitions", lambda *a, **k: None)
+    fallback_calls = []
+    monkeypatch.setattr(
+        pcs, "_download_nwis_fallback", lambda rows, *a, **k: fallback_calls.append(rows)
+    )
     dest = tmp_path / "raw"
     dest.mkdir()
     monkeypatch.chdir(tmp_path)  # revise_filename_syear_eyear may create ./quarantine
 
-    def run(files_by_source, manifest_text, failing=(), **kwargs):
+    def run(files_by_source, manifest_text, failing=(), downloader=None, **kwargs):
         def fake_download(source, rows, dest_, start, overwrite):
             if source in failing:
                 raise RuntimeError(f"{source} down")
             for name in files_by_source.get(source, []):
                 _write_raw(dest, name)
 
-        monkeypatch.setattr(pcs, "_download_source", fake_download)
+        monkeypatch.setattr(pcs, "_download_source", downloader or fake_download)
         manifest = _manifest(tmp_path, manifest_text)
         return pcs.populate_core_series(manifest, str(dest), start=START, **kwargs)
 
+    run.fallback_calls = fallback_calls
+    run.dest = dest
+    run.tmp_path = tmp_path
     return run
 
 
@@ -223,8 +322,63 @@ def test_failed_source_does_not_stop_other_sources(core_run):
 def test_invalid_arguments(tmp_path):
     with pytest.raises(ValueError, match="fail_on"):
         pcs.populate_core_series("m", str(tmp_path), fail_on="some")
+    with pytest.raises(ValueError, match="retries"):
+        pcs.populate_core_series("m", str(tmp_path), retries=-1)
     with pytest.raises(ValueError, match="does not exist"):
         pcs.populate_core_series("m", str(tmp_path / "absent"))
+
+
+def test_usgs_rows_are_retried_until_they_arrive(core_run):
+    calls = []
+
+    def flaky(source, rows, dest, start, overwrite):
+        calls.append(source)
+        if calls.count("usgs") == 2:
+            _write_raw(core_run.dest, "usgs_von_11425500_ec_2026_9999.csv")
+
+    manifest = "station_id,param,subloc,priority\nvon,ec,default,critical\n"
+    assert core_run({}, manifest, downloader=flaky, retries=2).empty
+    assert calls == ["usgs", "usgs"]
+
+
+def test_retries_are_limited_to_the_configured_count(core_run):
+    calls = []
+    manifest = "station_id,param,subloc,priority\nvon,ec,default,important\n"
+    core_run({}, manifest, downloader=lambda source, *a: calls.append(source), retries=3)
+    assert calls == ["usgs"] * 4
+
+
+def test_other_sources_are_not_retried(core_run):
+    calls = []
+    manifest = "station_id,param,subloc,priority\nsrh,ec,default,important\n"
+    core_run({}, manifest, downloader=lambda source, *a: calls.append(source), retries=3)
+    assert calls == ["des"]
+
+
+def test_usbr_rows_without_cdec_data_fall_back_to_nwis(core_run):
+    manifest = "station_id,param,subloc,priority\nryf,flow,default,critical\n"
+    with pytest.raises(RuntimeError, match="ryf@default/flow"):
+        core_run({}, manifest)
+    assert [rows.station_id.tolist() for rows in core_run.fallback_calls] == [["ryf"]]
+
+
+def test_fallback_is_skipped_when_cdec_supplied_the_row(core_run):
+    manifest = "station_id,param,subloc,priority\nryf,flow,default,critical\n"
+    core_run({"cdec": ["cdec_ryf_ryf_flow_2026_9999.csv"]}, manifest)
+    assert core_run.fallback_calls == []
+
+
+def test_des_rationalize_failure_does_not_skip_the_completeness_check(core_run, monkeypatch):
+    seen = {}
+
+    def broken(*args, **kwargs):
+        seen.update(kwargs)
+        raise ValueError("include fname not found in pool")
+
+    monkeypatch.setattr(pcs, "rationalize_time_partitions", broken)
+    manifest = "station_id,param,subloc,priority\nsrh,ec,default,critical\n"
+    assert core_run({"des": ["des_srh_70_ec_2026_2026.csv"]}, manifest).empty
+    assert seen["spec"] == "generic"
 
 
 # ---------------------------------------------------------------------
@@ -251,6 +405,22 @@ def test_cli_passes_arguments_to_work_function(tmp_path, monkeypatch):
     assert captured["start"] == pd.Timestamp("2026-01-01")
     assert captured["fail_on"] == "any"
     assert captured["lookback_days"] == 7
+    assert captured["retries"] == 2
+
+
+def test_cli_logs_the_failure_to_the_log_file(tmp_path, monkeypatch):
+    def boom(**kwargs):
+        raise RuntimeError("no recent data for ['von@default/temp']")
+
+    monkeypatch.setattr(pcs, "populate_core_series", boom)
+    logdir = tmp_path / "logs"
+    result = CliRunner().invoke(
+        pcs.populate_core_series_cli,
+        ["m.csv", "--dest", str(tmp_path), "--logdir", str(logdir), "--quiet"],
+    )
+    assert result.exit_code != 0
+    text = next(logdir.glob("populate_core_series_*.log")).read_text()
+    assert "no recent data for" in text
 
 
 # ---------------------------------------------------------------------
