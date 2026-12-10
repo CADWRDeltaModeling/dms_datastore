@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-Download NOAA WCOFS and RTOFS forecast data from Amazon S3.
+Download NOAA WCOFS forecast data from Amazon S3.
 
 WCOFS (West Coast Operational Forecast System): US West Coast forecasts
-RTOFS (Real-Time Ocean Forecast System): Global ocean forecasts
 
 WCOFS NetCDF downloads use the regular-grid files
 wcofs/netcdf/YYYY/MM/DD/wcofs.tCCz.YYYYMMDD.regulargrid.fNNN.nc (NNN = 003..072,
@@ -25,7 +24,6 @@ from the noaa-ofs-pds archive, including forecasts starting 2021-03-23.
 
 References:
     - WCOFS S3: https://noaa-nos-ofs-pds.s3.amazonaws.com/wcofs/
-    - RTOFS S3: https://noaa-nos-ofs-pds.s3.amazonaws.com/rtofs/ (check availability)
     - AWS S3 Explorer: https://noaa-nos-ofs-pds.s3.amazonaws.com/index.html
     - NOAA Open Data: https://www.noaa.gov/organization/information-technology/open-data-dissemination
 """
@@ -87,11 +85,6 @@ def _wcofs_native_key(date, round, step):
     return f"wcofs.{date:%Y%m%d}/{filename}"
 
 
-def _rtofs_key(date, round, file_format):
-    extension = "nc" if file_format == "netcdf" else "grb2"
-    return f"rtofs/{file_format}/{date:%Y/%m/%d}/rtofs.t{round:02d}z.{date:%Y%m%d}.{extension}"
-
-
 def _nowcast_source_files(date):
     return (
         [(date + timedelta(days=1), step) for step in range(5, 25)]
@@ -106,8 +99,6 @@ def plan_downloads(downloader, forecast_type, date, file_format, forecast_steps,
     if native_grid:
         steps = NETCDF_STEPS if forecast_steps is None else forecast_steps
         keys = [_wcofs_native_key(date, 3, step) for step in steps]
-    elif forecast_type == "rtofs":
-        keys = [_rtofs_key(date, 3, file_format)]
     elif nowcast_elevation:
         keys = [_wcofs_key(source_date, 3, "2ds.n", step, "netcdf")
                 for source_date, step in _nowcast_source_files(date)]
@@ -362,70 +353,6 @@ def download_wcofs(
         return False
 
 
-def download_rtofs(
-    output_dir: Path,
-    s3_downloader: S3Downloader,
-    date: datetime = None,
-    round: int = 3,
-    file_format: str = "grib2",
-) -> bool:
-    """
-    Download RTOFS global ocean forecast data from NOAA S3 bucket.
-
-    Parameters
-    ----------
-    output_dir : Path
-        Output directory
-    s3_downloader : S3Downloader
-        S3 downloader instance
-    date : datetime
-        Forecast date (default: today)
-    forecast_hour : int
-        Forecast hour (0, 6, 12, 18)
-    file_format : str
-        File format: 'grib2' or 'netcdf'
-
-    Returns
-    -------
-    bool
-        True if successful
-    """
-    if date is None:
-        date = datetime.utcnow()
-
-
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    date_str = date.strftime("%Y%m%d")
-    round_str = f"{round:02d}"
-
-    # RTOFS S3 bucket and path
-    bucket = "noaa-nos-ofs-pds"
-
-    try:
-        # RTOFS file naming and path structure
-        if file_format == "grib2":
-            filename = f"rtofs.t{round_str}z.{date_str}.grb2"
-            s3_key = _rtofs_key(date, round, file_format)
-        else:
-            filename = f"rtofs.t{round_str}z.{date_str}.nc"
-            s3_key = _rtofs_key(date, round, file_format)
-        
-        output_path = output_dir / filename
-        
-        # Check if file exists on S3
-        if not s3_downloader.file_exists(bucket, s3_key):
-            logger.warning(f"File not found on S3: {s3_key}")
-            return False
-        
-        return s3_downloader.download_file(bucket, s3_key, output_path)
-
-    except Exception as e:
-        logger.error(f"RTOFS download error: {e}")
-        return False
-
-
 def list_available_dates(
     s3_downloader: S3Downloader,
     forecast_type: str = "wcofs", 
@@ -439,7 +366,7 @@ def list_available_dates(
     s3_downloader : S3Downloader
         S3 downloader instance
     forecast_type : str
-        'wcofs' or 'rtofs'
+        'wcofs'
     days_back : int
         Number of days to look back
     """
@@ -1439,7 +1366,7 @@ def process_wcofs(input_dir: Path, processed_dir: Path = None, start=None, end=N
 def main(argv=None):
     """CLI entry point."""
     parser = argparse.ArgumentParser(
-        description="Download NOAA WCOFS and RTOFS forecast data",
+        description="Download NOAA WCOFS forecast data",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1472,9 +1399,6 @@ Examples:
   # Reprocess existing subsets without downloading
   python download_wcofs.py wcofs --process-only --dest ./data
   
-  # Download both WCOFS and RTOFS for date range
-  python download_wcofs.py wcofs rtofs --start 2026-10-01 --end 2026-10-07 --dest ./data
-
   # Inspect source files and transfer sizes without writing data
   python download_wcofs.py wcofs -d 2026-10-13 -f netcdf --dry-run
 
@@ -1506,7 +1430,7 @@ Nowcast elevation notes:
     parser.add_argument(
         "forecast_type",
         nargs="+",
-        choices=["wcofs", "rtofs"],
+        choices=["wcofs"],
         help="Forecast type(s) to download",
     )
     parser.add_argument(
@@ -1848,14 +1772,6 @@ Nowcast elevation notes:
                     )
                 if not result:
                     wcofs_success = False
-            elif forecast_type == "rtofs":
-                result = download_rtofs(
-                    forecast_dir,
-                    s3_downloader,
-                    date=date,
-                    file_format=args.format,
-                )
-
             if not result:
                 success = False
                 logger.warning(f"Failed to download {forecast_type.upper()} for {date_str}")
@@ -1884,7 +1800,7 @@ Nowcast elevation notes:
 )
 @click.pass_context
 def download_wcofs_cli(ctx):
-    """Download WCOFS and RTOFS forecasts."""
+    """Download WCOFS forecasts."""
     main(ctx.args)
 
 
