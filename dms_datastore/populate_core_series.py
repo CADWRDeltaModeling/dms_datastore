@@ -5,9 +5,9 @@
 Populate core time series from a manifest.
 
 Core series are the stations and parameters needed frequently (every few hours)
-for boundary conditions, nudging and other analyses. This command downloads a
-rolling recent window into a raw directory using the agency-specific downloaders
-chosen from the station registry. It does not reformat.
+for boundary conditions, nudging and other analyses. This command downloads them,
+by default from Jan 1 of the current year, into a raw directory using the
+agency-specific downloaders chosen from the station registry. It does not reformat.
 
 Workflow:
     populate_core_series -> core raw -> reformat -> core formatted
@@ -75,9 +75,6 @@ NWIS_MAX_FAILED_BATCHES = 2
 
 # Sources whose failures are usually transient and worth another pass.
 RETRY_SOURCES = ("usgs",)
-
-# Registry agencies whose rows may fall back to NWIS through the registry nwis_id.
-NWIS_FALLBACK_AGENCIES = ("usbr",)
 
 # Same threshold reformat applies; fewer valid values and the file is dropped.
 MIN_VALID_VALUES = 15
@@ -296,38 +293,6 @@ def _download_source(source, rows, dest, start, overwrite):
             _run_downloader(source, group, dest, effective_start, overwrite)
 
 
-def _download_nwis_fallback(rows, dest, start, overwrite):
-    """Request NWIS through the registry ``nwis_id`` for rows no other source supplied.
-
-    NWIS names files by the id it was queried with, so files are renamed to the
-    registry ``agency_id`` to stay one series with the converted repo files.
-    """
-    registry = dstore_config.repo_registry("formatted").set_index("station_id")
-    nwis_id = registry["nwis_id"].astype(str).str.strip()
-    request = normalize_station_request(
-        stationframe=rows[["station_id", "param", "subloc"]], default_subloc="default"
-    )
-    request["agency_id"] = request["station_id"].map(nwis_id)
-    request = request.loc[request["agency_id"].str.fullmatch(r"\d+", na=False)].copy()
-    if request.empty:
-        return
-    request["src_site_id"] = request["agency_id"]
-    request = attach_src_var_id(
-        request, dstore_config.config_file("variable_mappings"), source="usgs"
-    )
-    logger.info("NWIS fallback for %d series", len(request))
-    results = _run_downloader("usgs", request, dest, start, overwrite) or []
-    for result in results:
-        if not (result and result.get("found")):
-            continue
-        station = result["station"]
-        folder, name = os.path.split(result["path"])
-        renamed = name.replace(
-            f"_{nwis_id[station]}_", f"_{registry.loc[station, 'agency_id']}_", 1
-        ).lower()
-        os.replace(result["path"], os.path.join(folder, renamed))
-
-
 # ---------------------------------------------------------------------
 # Completeness
 # ---------------------------------------------------------------------
@@ -395,24 +360,6 @@ def _retry_missing(df, missing, dest, start, overwrite, retries):
     return missing
 
 
-def _fallback_missing(df, missing, dest, start, overwrite):
-    """Try NWIS for usbr rows that cdec did not supply."""
-    if missing.empty:
-        return missing
-    rows = resolve_download_plan(missing).get("cdec")
-    if rows is None:
-        return missing
-    rows = rows.loc[rows["agency"].isin(NWIS_FALLBACK_AGENCIES)]
-    if rows.empty:
-        return missing
-    try:
-        _download_nwis_fallback(rows, dest, start, overwrite)
-    except Exception:
-        logger.exception("NWIS fallback failed")
-        return missing
-    return check_core_series(df, dest, start)
-
-
 # ---------------------------------------------------------------------
 # Main logic
 # ---------------------------------------------------------------------
@@ -430,8 +377,8 @@ def populate_core_series(
 
     Steps: validate the manifest; resolve each station's download sources from
     the registry (ncro rows also go to cdec as backup); download, with NWIS run
-    serially, critical series first; retry rows NWIS did not supply; fall back to
-    NWIS for usbr rows cdec did not supply; rationalize DES instrument files; clip
+    serially, critical series first; retry rows NWIS did not supply; rationalize
+    DES instrument files; clip
     filenames to the data extent; check that every row has enough recent data.
 
     Parameters
@@ -501,8 +448,7 @@ def populate_core_series(
         _guarded_download(source, rows, dest, start, overwrite)
 
     missing = check_core_series(df, dest, start)
-    missing = _retry_missing(df, missing, dest, start, overwrite, retries)
-    _fallback_missing(df, missing, dest, start, overwrite)
+    _retry_missing(df, missing, dest, start, overwrite, retries)
 
     if "des" in plan and glob.glob(os.path.join(dest, "des*_*.csv")):
         try:

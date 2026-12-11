@@ -85,9 +85,7 @@ skipped with a warning. Dates before a source becomes preferred follow
 NWIS requests run one at a time, critical series first, in batches of 8 series. The agent's
 network resets connections when NWIS is queried in a burst, so a run stops asking NWIS after
 two consecutive batches with no answer. Rows still missing are requested again
-(``--retries``, default 2). Rows for ``usbr`` stations that CDEC did not supply are then
-requested from NWIS through the registry ``nwis_id``; those files are renamed to the
-registry ``agency_id`` so they stay one series with the repository's converted files.
+(``--retries``, default 2).
 
 Priority and failure
 --------------------
@@ -115,9 +113,10 @@ Programmatic use goes through ``dms_datastore.populate_core_series.populate_core
 Its steps are: read and validate the manifest, group rows by source from the registry,
 download from Jan 1 of the current year (the recommended default; ``start`` or
 ``lookback_days`` may be given instead, but not both, and a later start can leave a
-gap at the beginning of the year that downstream steps overwrite with NaN) with
+gap at the beginning of the year that causes downstream steps to overwrite 
+a repo with NaN, depending on settings) with
 overwrite on,
-retry NWIS rows and fall back to NWIS for ``usbr`` rows, rationalize DES instrument files
+retry NWIS rows, rationalize DES instrument files
 with the generic rule (the explicit rules in ``des_rationalize_cfg.yaml`` name historical
 files that a short window does not contain), clip file names to the data extent with
 ``revise_filename_syear_eyear``, and check completeness. It returns the manifest rows
