@@ -420,7 +420,7 @@ def populate_core_series(
     manifest,
     dest,
     start=None,
-    lookback_days=7,
+    lookback_days=None,
     overwrite=True,
     fail_on="critical",
     retries=2,
@@ -441,9 +441,19 @@ def populate_core_series(
     dest : str
         Existing raw directory.
     start : pandas.Timestamp, optional
-        Download start. Defaults to ``lookback_days`` before today at 00:00.
-    lookback_days : int, default 7
-        Window used when ``start`` is not given.
+        Download start. Mutually exclusive with ``lookback_days``. When both
+        are None (the default and recommended usage) the start is Jan 1 of
+        the current year.
+    lookback_days : int, optional
+        Start the download this many days before today at 00:00. Mutually
+        exclusive with ``start``.
+
+        .. warning::
+           A ``start`` or ``lookback_days`` later than Jan 1 leaves a gap at the
+           beginning of the year in the raw files. In settings where downstream
+           steps replace whole annual shards, good repository data for that gap
+           may be overwritten with NaN. Use the default unless you know the
+           downstream handling tolerates a partial year.
     overwrite : bool, default True
         Replace existing files so recent revisions are picked up.
     fail_on : {"critical", "any"}
@@ -459,7 +469,8 @@ def populate_core_series(
     Raises
     ------
     ValueError
-        For a bad ``dest``, ``fail_on``, ``retries`` or manifest.
+        For a bad ``dest``, ``fail_on``, ``retries`` or manifest, or if both
+        ``start`` and ``lookback_days`` are given.
     RuntimeError
         If rows selected by ``fail_on`` have no recent data.
     """
@@ -469,10 +480,18 @@ def populate_core_series(
         raise ValueError(f"retries must be >= 0, got {retries}")
     if not os.path.exists(dest):
         raise ValueError(f"Destination directory does not exist: {dest}")
+    if start is not None and lookback_days is not None:
+        raise ValueError(
+            f"Give at most one of start ({start}) and lookback_days ({lookback_days}); "
+            "leave both unset to start at Jan 1 of the current year."
+        )
 
-    if start is None:
+    if start is not None:
+        start = pd.Timestamp(start)
+    elif lookback_days is not None:
         start = pd.Timestamp.now().normalize() - pd.Timedelta(days=lookback_days)
-    start = pd.Timestamp(start)
+    else:
+        start = pd.Timestamp(year=pd.Timestamp.now().year, month=1, day=1)
 
     df = read_core_manifest(manifest)
     logger.info("Loaded manifest with %d rows; start %s", len(df), start)
@@ -528,13 +547,19 @@ def populate_core_series(
 @click.command()
 @click.argument("manifest", default="core_data_manifest")
 @click.option("--dest", required=True, help="Existing directory where raw files will be stored.")
-@click.option("--start", default=None, help="Start date (YYYY-MM-DD). Overrides --lookback-days.")
+@click.option(
+    "--start",
+    default=None,
+    help="Start date (YYYY-MM-DD). Not allowed with --lookback-days. "
+    "Default (recommended) is Jan 1 of the current year; a later start can "
+    "leave a gap that downstream steps overwrite with NaN.",
+)
 @click.option(
     "--lookback-days",
-    default=7,
+    default=None,
     type=int,
-    show_default=True,
-    help="Days before today to download when --start is not given.",
+    help="Days before today to start the download. Not allowed with --start. "
+    "Same gap caution as --start.",
 )
 @click.option(
     "--fail-on",

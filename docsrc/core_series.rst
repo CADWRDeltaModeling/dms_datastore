@@ -113,7 +113,10 @@ Command
 
 Programmatic use goes through ``dms_datastore.populate_core_series.populate_core_series``.
 Its steps are: read and validate the manifest, group rows by source from the registry,
-download from ``start`` (default ``lookback_days`` before today) with overwrite on,
+download from Jan 1 of the current year (the recommended default; ``start`` or
+``lookback_days`` may be given instead, but not both, and a later start can leave a
+gap at the beginning of the year that downstream steps overwrite with NaN) with
+overwrite on,
 retry NWIS rows and fall back to NWIS for ``usbr`` rows, rationalize DES instrument files
 with the generic rule (the explicit rules in ``des_rationalize_cfg.yaml`` name historical
 files that a short window does not contain), clip file names to the data extent with
@@ -124,7 +127,7 @@ console.
 .. code-block:: bash
 
    mkdir raw
-   populate_core_series core_data_manifest --dest raw --lookback-days 7
+   populate_core_series core_data_manifest --dest raw
 
 Updating the repository
 =======================

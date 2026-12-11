@@ -342,6 +342,10 @@ def test_invalid_arguments(tmp_path):
         pcs.populate_core_series("m", str(tmp_path), retries=-1)
     with pytest.raises(ValueError, match="does not exist"):
         pcs.populate_core_series("m", str(tmp_path / "absent"))
+    with pytest.raises(ValueError, match="at most one of start"):
+        pcs.populate_core_series(
+            "m", str(tmp_path), start=pd.Timestamp("2026-01-01"), lookback_days=5
+        )
 
 
 def test_usgs_rows_are_retried_until_they_arrive(core_run):
@@ -420,7 +424,7 @@ def test_cli_passes_arguments_to_work_function(tmp_path, monkeypatch):
     assert captured["manifest"] == "m.csv"
     assert captured["start"] == pd.Timestamp("2026-01-01")
     assert captured["fail_on"] == "any"
-    assert captured["lookback_days"] == 7
+    assert captured["lookback_days"] is None
     assert captured["retries"] == 2
 
 
