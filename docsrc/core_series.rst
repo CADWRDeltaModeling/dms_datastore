@@ -91,17 +91,40 @@ Priority and failure
 --------------------
 
 The downloaders log failures for individual stations rather than raising, so
-``populate_core_series`` checks the files it actually wrote: each row needs a raw file
-(from any source in its sequence) with at least 15 valid values on or after the start
-time, the same threshold ``reformat`` applies before it drops a file.
+``populate_core_series`` checks the files it actually wrote. A row has a usable file
+when a file from any source in its sequence has at least 15 valid values on or after
+the start time, the same threshold ``reformat`` applies before it drops a file. Each
+row ends with one status:
+
+* ``ok``: a usable file was written.
+* ``failed``: no usable file, and a query for the row failed or was skipped because
+  NWIS stopped answering.
+* ``no_data``: no usable file, and no failure was reported. The station simply has no
+  data in the window.
+
+Only ``failed`` rows can fail the run:
 
 * ``--fail-on critical`` (default): the command raises ``RuntimeError`` if a critical
-  row has no recent data. Missing ``important`` rows are logged as warnings and the run
+  row's query failed. Failed ``important`` rows are logged as warnings and the run
   continues.
-* ``--fail-on any``: any missing row fails the run.
+* ``--fail-on any``: any failed row fails the run.
+
+A failure can only be detected where the downloader reports one: NWIS, NCRO (which
+reports failures by station, so every row of that station is marked), and any source
+that raises. CDEC and DES do not separate a failed query from an absence of data, so
+their missing rows are reported as ``no_data``.
+
+Missing data is a warning, not a failure, even for critical stations. A station that
+was down from March to June still gives a good download in December. Two reports are
+logged at the end of the run:
+
+* Coverage: rows with fewer than ``--min-coverage`` (default 0.5) of the values expected
+  from the start time to now, at the file's median spacing.
+* Gap report: each stretch longer than a day without valid values, including any
+  stretch between the start time and the first value and between the last value and now.
 
 A source that raises is logged and the remaining sources still run. The Jenkins download
-job marks the build failed on a critical gap and does not trigger ingestion.
+job marks the build failed on a critical failure and does not trigger ingestion.
 
 Command
 =======
@@ -119,8 +142,9 @@ overwrite on,
 retry NWIS rows, rationalize DES instrument files
 with the generic rule (the explicit rules in ``des_rationalize_cfg.yaml`` name historical
 files that a short window does not contain), clip file names to the data extent with
-``revise_filename_syear_eyear``, and check completeness. It returns the manifest rows
-that have no recent data. The command writes any failure to its log file as well as the
+``revise_filename_syear_eyear``, and report each row's status, coverage and gaps. It
+returns one row per manifest row with ``status``, ``n_valid``, ``coverage``,
+``longest_gap`` and ``gaps``. The command writes any failure to its log file as well as the
 console.
 
 .. code-block:: bash

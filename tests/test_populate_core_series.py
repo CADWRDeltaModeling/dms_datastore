@@ -1,5 +1,7 @@
 """Tests for populate_core_series: manifest, routing, completeness and failure policy."""
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -191,8 +193,33 @@ def test_nwis_batches_stop_after_consecutive_refusals(monkeypatch):
         return [{"found": False, "reason": "request_failed"}]
 
     monkeypatch.setattr(pcs, "_run_downloader", refuse)
-    pcs._download_nwis_batched(_series_request(40), "d", START, True)
+    request = _series_request(40)
+    failed = pcs._download_nwis_batched(request, "d", START, True)
     assert batches == [pcs.NWIS_BATCH_SERIES] * pcs.NWIS_MAX_FAILED_BATCHES
+    skipped = request.iloc[pcs.NWIS_BATCH_SERIES * pcs.NWIS_MAX_FAILED_BATCHES :]
+    assert set(pcs._series_keys(skipped)) <= failed
+
+
+def test_nwis_failure_needs_a_failed_request_and_no_code_found():
+    keys = [("a", "default", "ec"), ("b", "default", "ec"), ("c", "default", "ec")]
+    results = [
+        {"station": "a", "paramname": "ec", "found": False, "reason": "request_failed"},
+        {"station": "a", "paramname": "ec", "found": True, "reason": "success"},
+        {"station": "b", "paramname": "ec", "found": False, "reason": "request_failed"},
+        {"station": "c", "paramname": "ec", "found": False, "reason": "no_data"},
+    ]
+    assert pcs._nwis_failed_keys(keys, results) == {("b", "default", "ec")}
+
+
+def test_ncro_failures_mark_every_row_of_the_station():
+    group = pd.DataFrame(
+        {"station_id": ["bac", "bac", "orm"], "param": ["ec", "temp", "ec"], "subloc": "default"}
+    )
+    failures = [("bac", "B95250", "trace", "ReadTimeout")]
+    assert pcs._ncro_failed_keys(group, failures) == {
+        ("bac", "default", "ec"),
+        ("bac", "default", "temp"),
+    }
 
 
 def test_nwis_batches_continue_when_some_answer(monkeypatch):
@@ -239,6 +266,32 @@ def test_check_requires_enough_valid_values(tmp_path):
     assert pcs.check_core_series(manifest, str(tmp_path), START, min_valid=10).empty
 
 
+def test_assess_reports_coverage_and_gaps_including_the_ends(tmp_path):
+    idx = pd.date_range("2026-01-02", "2026-01-08", freq="h", inclusive="left")
+    values = pd.Series(1.0, index=idx)
+    values.loc["2026-01-04":"2026-01-05"] = np.nan
+    df = values.to_frame("value")
+    df.index.name = "datetime"
+    write_ts_csv(df, tmp_path / "usgs_fpt_11447650_ec_2026_9999.csv", metadata=META, chunk_years=False)
+    manifest = pd.DataFrame(
+        {"station_id": ["fpt", "ryf"], "param": "ec", "subloc": "default", "priority": "critical"}
+    )
+    end = pd.Timestamp("2026-01-10")
+    report = pcs.assess_core_series(manifest, str(tmp_path), START, end)
+
+    fpt, ryf = report.iloc[0], report.iloc[1]
+    expected = 9 * 24 + 1
+    assert fpt.n_valid == 6 * 24 - 2 * 24
+    assert fpt.coverage == pytest.approx(fpt.n_valid / expected)
+    assert fpt.gaps == [
+        (pd.Timestamp("2026-01-03 23:00"), pd.Timestamp("2026-01-06 00:00")),
+        (pd.Timestamp("2026-01-07 23:00"), end),
+    ]
+    assert fpt.longest_gap == pd.Timedelta("2D1h")
+    assert ryf.n_valid == 0 and ryf.coverage == 0.0
+    assert ryf.gaps == [(START, end)]
+
+
 @pytest.fixture
 def core_run(tmp_path, monkeypatch):
     """Run populate_core_series with fake downloads writing the given raw files."""
@@ -272,36 +325,53 @@ MANIFEST = (
 )
 
 
-def test_complete_run_returns_empty(core_run):
-    missing = core_run(
+def _statuses(report):
+    return dict(zip(report.station_id, report.status))
+
+
+def test_complete_run_reports_ok(core_run):
+    report = core_run(
         {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"], "cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]},
         MANIFEST,
     )
-    assert missing.empty
+    assert _statuses(report) == {"fpt": "ok", "ryf": "ok"}
 
 
-def test_missing_critical_raises(core_run):
-    with pytest.raises(RuntimeError, match="fpt@default/ec"):
-        core_run({"cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]}, MANIFEST)
+def test_failed_critical_query_raises(core_run):
+    with pytest.raises(RuntimeError, match="query failed for .*fpt@default/ec"):
+        core_run({"cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]}, MANIFEST, failing=("usgs",))
 
 
-def test_missing_important_is_logged_not_fatal(core_run):
-    missing = core_run({"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST)
-    assert missing.station_id.tolist() == ["ryf"]
+def test_critical_row_without_data_warns_but_does_not_fail(core_run):
+    report = core_run({"cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]}, MANIFEST)
+    assert _statuses(report) == {"fpt": "no_data", "ryf": "ok"}
+
+
+def test_low_coverage_warns_but_does_not_fail(core_run, caplog):
+    manifest = "station_id,param,subloc,priority\nfpt,ec,default,critical\n"
+    with caplog.at_level(logging.WARNING, logger=pcs.logger.name):
+        report = core_run({"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, manifest)
+    assert report.status.tolist() == ["ok"]
+    assert report.coverage.iloc[0] < pcs.MIN_COVERAGE
+    assert "Low coverage for fpt@default/ec" in caplog.text
+    assert "Gap report (1 series)" in caplog.text
+
+
+def test_failed_important_query_is_logged_not_fatal(core_run):
+    report = core_run(
+        {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST, failing=("cdec",)
+    )
+    assert _statuses(report) == {"fpt": "ok", "ryf": "failed"}
 
 
 def test_fail_on_any_raises_for_important(core_run):
     with pytest.raises(RuntimeError, match="ryf@default/ec"):
         core_run(
-            {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST, fail_on="any"
+            {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]},
+            MANIFEST,
+            failing=("cdec",),
+            fail_on="any",
         )
-
-
-def test_failed_source_does_not_stop_other_sources(core_run):
-    missing = core_run(
-        {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST, failing=("cdec",)
-    )
-    assert missing.station_id.tolist() == ["ryf"]
 
 
 def test_invalid_arguments(tmp_path):
@@ -309,6 +379,8 @@ def test_invalid_arguments(tmp_path):
         pcs.populate_core_series("m", str(tmp_path), fail_on="some")
     with pytest.raises(ValueError, match="retries"):
         pcs.populate_core_series("m", str(tmp_path), retries=-1)
+    with pytest.raises(ValueError, match="min_coverage"):
+        pcs.populate_core_series("m", str(tmp_path), min_coverage=1.5)
     with pytest.raises(ValueError, match="does not exist"):
         pcs.populate_core_series("m", str(tmp_path / "absent"))
     with pytest.raises(ValueError, match="at most one of start"):
@@ -322,11 +394,13 @@ def test_usgs_rows_are_retried_until_they_arrive(core_run):
 
     def flaky(source, rows, dest, start, overwrite):
         calls.append(source)
-        if calls.count("usgs") == 2:
-            _write_raw(core_run.dest, "usgs_fpt_11447650_ec_2026_9999.csv")
+        if calls.count("usgs") == 1:
+            raise RuntimeError("NWIS refused")
+        _write_raw(core_run.dest, "usgs_fpt_11447650_ec_2026_9999.csv")
 
     manifest = "station_id,param,subloc,priority\nfpt,ec,default,critical\n"
-    assert core_run({}, manifest, downloader=flaky, retries=2).empty
+    report = core_run({}, manifest, downloader=flaky, retries=2)
+    assert report.status.tolist() == ["ok"]
     assert calls == ["usgs", "usgs"]
 
 
@@ -353,7 +427,8 @@ def test_des_rationalize_failure_does_not_skip_the_completeness_check(core_run, 
 
     monkeypatch.setattr(pcs, "rationalize_time_partitions", broken)
     manifest = "station_id,param,subloc,priority\nsrh,ec,default,critical\n"
-    assert core_run({"des": ["des_srh_70_ec_2026_2026.csv"]}, manifest).empty
+    report = core_run({"des": ["des_srh_70_ec_2026_2026.csv"]}, manifest)
+    assert report.status.tolist() == ["ok"]
     assert seen["spec"] == "generic"
 
 
@@ -382,6 +457,7 @@ def test_cli_passes_arguments_to_work_function(tmp_path, monkeypatch):
     assert captured["fail_on"] == "any"
     assert captured["lookback_days"] is None
     assert captured["retries"] == 2
+    assert captured["min_coverage"] == pcs.MIN_COVERAGE
 
 
 def test_cli_logs_the_failure_to_the_log_file(tmp_path, monkeypatch):
@@ -413,5 +489,5 @@ def test_live_download_of_critical_stations(tmp_path, monkeypatch):
         "srh,ec,default,critical\n"
         "bac,ec,default,important\n",
     )
-    missing = pcs.populate_core_series(manifest, str(dest), lookback_days=5)
-    assert "fpt" not in set(missing.station_id)
+    report = pcs.populate_core_series(manifest, str(dest), lookback_days=5)
+    assert "failed" not in set(report.status)
