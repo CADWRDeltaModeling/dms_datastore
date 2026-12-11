@@ -52,6 +52,7 @@ RTOFS_POINT_COORDS_UTM10N = (
 	(539094.454,  4140103.110), 
 	(503429.325, 4204146.620),
 )
+RTOFS_POINT_NAMES = ("middle", "monterey", "point_reyes")
 logger = logging.getLogger("dms_datastore.download_rtofs" if __name__ == "__main__" else __name__)
 
 
@@ -521,13 +522,7 @@ def _write_rtofs_point_timeseries(
 	point_series = _interpolate_rtofs_to_boundary(
 		time_index, latitude, longitude, surface, point_indices, point_xy
 	)
-	columns = [
-		(
-			f"point_{index}_easting_{easting:.3f}_northing_{northing:.3f}"
-				"_surf_el_m_NAVD88"
-		)
-		for index, (easting, northing) in enumerate(point_xy, start=1)
-	]
+	columns = list(RTOFS_POINT_NAMES)
 	point_series.columns = columns
 	missing_points = [
 		column for column in columns if not point_series[column].notna().any()
