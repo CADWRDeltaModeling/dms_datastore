@@ -257,9 +257,9 @@ def test_check_requires_enough_valid_values(tmp_path):
     idx = pd.date_range("2026-01-02", periods=10, freq="h")
     df = pd.DataFrame({"value": np.arange(10.0)}, index=idx)
     df.index.name = "datetime"
-    write_ts_csv(df, tmp_path / "usgs_von_11425500_ec_2026_9999.csv", metadata=META, chunk_years=False)
+    write_ts_csv(df, tmp_path / "usgs_fpt_11447650_ec_2026_9999.csv", metadata=META, chunk_years=False)
     manifest = pd.DataFrame(
-        {"station_id": ["von"], "param": "ec", "subloc": "default", "priority": "critical"}
+        {"station_id": ["fpt"], "param": "ec", "subloc": "default", "priority": "critical"}
     )
     assert len(pcs.check_core_series(manifest, str(tmp_path), START)) == 1
     assert pcs.check_core_series(manifest, str(tmp_path), START, min_valid=10).empty
@@ -350,16 +350,16 @@ def test_usgs_rows_are_retried_until_they_arrive(core_run):
     def flaky(source, rows, dest, start, overwrite):
         calls.append(source)
         if calls.count("usgs") == 2:
-            _write_raw(core_run.dest, "usgs_von_11425500_ec_2026_9999.csv")
+            _write_raw(core_run.dest, "usgs_fpt_11447650_ec_2026_9999.csv")
 
-    manifest = "station_id,param,subloc,priority\nvon,ec,default,critical\n"
+    manifest = "station_id,param,subloc,priority\nfpt,ec,default,critical\n"
     assert core_run({}, manifest, downloader=flaky, retries=2).empty
     assert calls == ["usgs", "usgs"]
 
 
 def test_retries_are_limited_to_the_configured_count(core_run):
     calls = []
-    manifest = "station_id,param,subloc,priority\nvon,ec,default,important\n"
+    manifest = "station_id,param,subloc,priority\nfpt,ec,default,important\n"
     core_run({}, manifest, downloader=lambda source, *a: calls.append(source), retries=3)
     assert calls == ["usgs"] * 4
 
@@ -426,7 +426,7 @@ def test_cli_passes_arguments_to_work_function(tmp_path, monkeypatch):
 
 def test_cli_logs_the_failure_to_the_log_file(tmp_path, monkeypatch):
     def boom(**kwargs):
-        raise RuntimeError("no recent data for ['von@default/temp']")
+        raise RuntimeError("no recent data for ['fpt@default/temp']")
 
     monkeypatch.setattr(pcs, "populate_core_series", boom)
     logdir = tmp_path / "logs"
