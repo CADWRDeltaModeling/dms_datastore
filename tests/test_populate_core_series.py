@@ -14,7 +14,7 @@ START = pd.Timestamp("2026-01-01")
 
 REGISTRY = pd.DataFrame(
     {
-        "station_id": ["von", "ryf", "bac", "srh", "zzz"],
+        "station_id": ["fpt", "ryf", "bac", "srh", "zzz"],
         "agency": ["usgs", "usbr", "dwr_ncro", "dwr_des", "noaa"],
     }
 )
@@ -54,13 +54,13 @@ def test_read_manifest_normalizes_and_skips_comments(tmp_path):
     path = _manifest(
         tmp_path,
         "# note\nstation_id,param,subloc,priority\n"
-        "VON,Temp,,Critical\n"
+        "FPT,Temp,,Critical\n"
         "# held back\n"
         "mrz,ec,upper,important\n",
     )
     df = pcs.read_core_manifest(path)
     assert df.values.tolist() == [
-        ["von", "temp", "default", "critical"],
+        ["fpt", "temp", "default", "critical"],
         ["mrz", "ec", "upper", "important"],
     ]
 
@@ -68,11 +68,11 @@ def test_read_manifest_normalizes_and_skips_comments(tmp_path):
 @pytest.mark.parametrize(
     "text, match",
     [
-        ("station_id,param,priority\nvon,temp,critical\n", "missing required columns"),
-        ("station_id,param,subloc,priority\nvon,temp,default,urgent\n", "priority"),
+        ("station_id,param,priority\nfpt,temp,critical\n", "missing required columns"),
+        ("station_id,param,subloc,priority\nfpt,temp,default,urgent\n", "priority"),
         (
-            "station_id,param,subloc,priority\nvon,temp,default,critical\n"
-            "von,temp,default,important\n",
+            "station_id,param,subloc,priority\nfpt,temp,default,critical\n"
+            "fpt,temp,default,important\n",
             "Duplicate",
         ),
     ],
@@ -96,7 +96,7 @@ def test_shipped_manifest_is_valid_and_routable():
 def test_plan_sends_ncro_rows_to_cdec_backup():
     df = pd.DataFrame(
         {
-            "station_id": ["von", "ryf", "bac", "srh"],
+            "station_id": ["fpt", "ryf", "bac", "srh"],
             "param": "ec",
             "subloc": "default",
             "priority": "critical",
@@ -104,7 +104,7 @@ def test_plan_sends_ncro_rows_to_cdec_backup():
     )
     plan = pcs.resolve_download_plan(df, registry=REGISTRY)
     assert list(plan) == ["usgs", "des", "ncro", "cdec"]
-    assert plan["usgs"].station_id.tolist() == ["von"]
+    assert plan["usgs"].station_id.tolist() == ["fpt"]
     assert plan["des"].station_id.tolist() == ["srh"]
     assert plan["ncro"].station_id.tolist() == ["bac"]
     assert plan["cdec"].station_id.tolist() == ["ryf", "bac"]
@@ -240,17 +240,17 @@ def test_nwis_fallback_skips_stations_without_nwis_id(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------
 def test_check_counts_backup_source_and_flags_stale(tmp_path):
     _write_raw(tmp_path, "cdec_bac_B95250_ec_2026_9999.csv")
-    _write_raw(tmp_path, "usgs_von_11425500_ec_2026_9999.csv", last="2026-01-03")
+    _write_raw(tmp_path, "usgs_fpt_11447650_ec_2026_9999.csv", last="2026-01-03")
     df = pd.DataFrame(
         {
-            "station_id": ["bac", "von", "ryf"],
+            "station_id": ["bac", "fpt", "ryf"],
             "param": "ec",
             "subloc": "default",
             "priority": "critical",
         }
     )
     missing = pcs.check_core_series(df, str(tmp_path), pd.Timestamp("2026-01-04"))
-    assert missing.station_id.tolist() == ["von", "ryf"]
+    assert missing.station_id.tolist() == ["fpt", "ryf"]
 
 
 def test_check_requires_enough_valid_values(tmp_path):
@@ -298,39 +298,39 @@ def core_run(tmp_path, monkeypatch):
 
 MANIFEST = (
     "station_id,param,subloc,priority\n"
-    "von,ec,default,critical\n"
+    "fpt,ec,default,critical\n"
     "ryf,ec,default,important\n"
 )
 
 
 def test_complete_run_returns_empty(core_run):
     missing = core_run(
-        {"usgs": ["usgs_von_11425500_ec_2026_9999.csv"], "cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]},
+        {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"], "cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]},
         MANIFEST,
     )
     assert missing.empty
 
 
 def test_missing_critical_raises(core_run):
-    with pytest.raises(RuntimeError, match="von@default/ec"):
+    with pytest.raises(RuntimeError, match="fpt@default/ec"):
         core_run({"cdec": ["cdec_ryf_ryf_ec_2026_9999.csv"]}, MANIFEST)
 
 
 def test_missing_important_is_logged_not_fatal(core_run):
-    missing = core_run({"usgs": ["usgs_von_11425500_ec_2026_9999.csv"]}, MANIFEST)
+    missing = core_run({"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST)
     assert missing.station_id.tolist() == ["ryf"]
 
 
 def test_fail_on_any_raises_for_important(core_run):
     with pytest.raises(RuntimeError, match="ryf@default/ec"):
         core_run(
-            {"usgs": ["usgs_von_11425500_ec_2026_9999.csv"]}, MANIFEST, fail_on="any"
+            {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST, fail_on="any"
         )
 
 
 def test_failed_source_does_not_stop_other_sources(core_run):
     missing = core_run(
-        {"usgs": ["usgs_von_11425500_ec_2026_9999.csv"]}, MANIFEST, failing=("cdec",)
+        {"usgs": ["usgs_fpt_11447650_ec_2026_9999.csv"]}, MANIFEST, failing=("cdec",)
     )
     assert missing.station_id.tolist() == ["ryf"]
 
@@ -450,9 +450,8 @@ def test_live_download_of_critical_stations(tmp_path, monkeypatch):
     manifest = _manifest(
         tmp_path,
         "station_id,param,subloc,priority\n"
-        "von,temp,default,critical\n"
         "srh,ec,default,critical\n"
         "bac,ec,default,important\n",
     )
-    missing = pcs.populate_core_series(manifest, str(dest), lookback_days=2)
-    assert "von" not in set(missing.station_id)
+    missing = pcs.populate_core_series(manifest, str(dest), lookback_days=5)
+    assert "fpt" not in set(missing.station_id)

@@ -4,8 +4,6 @@
 # subloc: 'default' unless the series is distinguished (upper/lower).
 station_id,param,subloc,priority
 # --- Boundary conditions and other required series (critical) ---
-# von temp: no data at USGS or CDEC (checked 2026-12); promote to critical once a source exists.
-von,temp,default,important
 yby,flow,default,critical
 afo,flow,default,critical
 afo,temp,default,critical
@@ -211,7 +209,6 @@ ist,ec,default,important
 ist,temp,default,important
 ssw,ec,default,important
 ssw,temp,default,important
-von,ec,default,important
 few,ec,default,important
 few,temp,default,important
 fre,ec,default,important
@@ -224,12 +221,7 @@ god,ec,default,important
 god,temp,default,important
 sal,ec,default,important
 sal,temp,default,important
-# Held back from the nudging list:
-# benbr,ec|temp  (registry has sublocations; choose upper/lower/mid before enabling)
-# c24,ec|temp  (registry has sublocations; choose upper/lower/mid before enabling)
-# carqb,ec|temp  (registry has sublocations; choose upper/lower/mid before enabling)
-# co5,ec|temp  (not in registry)
-# sdi,ec|temp  (registry has sublocations; choose upper/lower/mid before enabling)
-# sjj,ec|temp  (not in registry)
-# rri2,ec|temp  (registry has sublocations; choose upper/lower/mid before enabling)
-# rye,ec|temp  (not in registry)
+carqb,ec,upper,important
+carqb,temp,upper,important
+c05,ec,default,important
+c05,temp,default,important
