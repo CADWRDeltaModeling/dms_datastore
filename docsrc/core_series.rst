@@ -139,9 +139,8 @@ download from Jan 1 of the current year (the recommended default; ``start`` or
 gap at the beginning of the year that causes downstream steps to overwrite 
 a repo with NaN, depending on settings) with
 overwrite on,
-retry NWIS rows, rationalize DES instrument files
-with the generic rule (the explicit rules in ``des_rationalize_cfg.yaml`` name historical
-files that a short window does not contain), clip file names to the data extent with
+retry NWIS rows (DES files arrive with instrument priority already applied by
+``download_des``, using the same plan as a full download), clip file names to the data extent with
 ``revise_filename_syear_eyear``, and report each row's status, coverage and gaps. It
 returns one row per manifest row with ``status``, ``n_valid``, ``coverage``,
 ``longest_gap`` and ``gaps``. The command writes any failure to its log file as well as the

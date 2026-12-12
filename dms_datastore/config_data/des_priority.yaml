@@ -1,0 +1,29 @@
+# Instrument priority overrides for DES downloads (download_des).
+#
+# download_des chooses one instrument at a time for each (station, subloc, param)
+# from the full DES inventory, independent of --start/--end. By default an
+# instrument whose year span lies within another's is dropped, and the rest hand
+# over at each one's first reading. An override below replaces that default for
+# one series.
+#
+# Instruments are named by (program_id, equipment) as in the DES inventory.
+# result_id is optional: when given it must match the inventory (a backend change
+# that renumbers results fails loudly), and it chooses between instruments that
+# share program_id and equipment. Instruments not listed are not used.
+#
+# Each plan entry takes over at "start" (ISO date) and keeps the record until the
+# next entry's start. "${START}" on the first entry means no lower bound. An
+# instrument may appear more than once (hand-back). Starts must increase.
+#
+# "download_des --stations <id> --param <param> --show-priorities [--start .. --end ..]"
+# plots each instrument's readings, the planned selection, and the ids used here.
+
+overrides:
+  - station: mrz
+    subloc: upper
+    param: ec
+    plan:
+      - {program_id: 100, equipment: "Schneider", result_id: 912, start: "${START}"}
+      - {program_id: 100, equipment: "YSI Sonde", result_id: 1323, start: "2004-09-21"}
+      - {program_id: 100, equipment: "YSI Sonde (In Situ)", result_id: 1577, start: "2007-10-01"}
+      - {program_id: 100, equipment: "YSI Sonde", result_id: 1323, start: "2008-08-20"}

@@ -40,7 +40,8 @@ A typical end-to-end raw population sequence is:
 1. Build a station request from configured registries and variable mappings.
 2. Download raw files with the provider-specific downloader.
 3. Revise filename year fields to match the actual years present in the data.
-4. For DES, rationalize overlapping or inconsistent time partitions.
+4. DES files arrive net of instrument priority (one instrument at a time,
+   planned in ``download_des``), so no rationalization step follows.
 5. For NCRO, optionally supplement with corresponding CDEC realtime files.
 
 The NCRO supplementation step depends on the existing NCRO files already present
@@ -124,7 +125,6 @@ from dms_datastore.download_nwis import nwis_download
 from dms_datastore.download_noaa import noaa_download
 from dms_datastore.download_cdec import cdec_download
 from dms_datastore.download_ncro import ncro_download, mapping_df
-from dms_datastore.rationalize_time_partitions import rationalize_time_partitions
 from dms_datastore.logging_config import configure_logging, resolve_loglevel
 import logging
 logger = logging.getLogger(__name__)
@@ -738,15 +738,6 @@ def populate_main(dest, agencies=None, varlist=None, partial_update=False):
             continue
         if "ncro" in agency:
             populate_ncro_realtime(dest)
-
-    if do_des and "dwr_des" not in failures:
-        rationalize_time_partitions(
-            "des*_*.csv",
-            spec="des_rationalize_time_spec",
-            root_dir=dest,
-            dry_run=False,
-            warn_on_remaining_overlap=True,
-        )
 
     if do_ncro and "dwr_ncro" not in failures:
         revise_filename_syear_eyear(os.path.join(dest, f"ncro_*.csv"))

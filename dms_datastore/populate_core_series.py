@@ -43,7 +43,6 @@ from dms_datastore.process_station_variable import (
     attach_src_var_id,
     normalize_station_request,
 )
-from dms_datastore.rationalize_time_partitions import rationalize_time_partitions
 from dms_datastore.read_ts import read_ts
 
 logger = logging.getLogger(__name__)
@@ -519,8 +518,8 @@ def populate_core_series(
 
     Steps: validate the manifest; resolve each station's download sources from
     the registry (ncro rows also go to cdec as backup); download, with NWIS run
-    serially, critical series first; retry rows NWIS did not supply; rationalize
-    DES instrument files; clip filenames to the data extent; report each row's
+    serially, critical series first; retry rows NWIS did not supply (DES files
+    arrive net of instrument priority); clip filenames to the data extent; report each row's
     status, coverage and gaps.
 
     Only a failed query fails the run. A station that was queried successfully but
@@ -615,19 +614,6 @@ def populate_core_series(
 
     missing = check_core_series(df, dest, start)
     failed = _retry_missing(df, missing, failed, dest, start, overwrite, retries)
-
-    if "des" in plan and glob.glob(os.path.join(dest, "des*_*.csv")):
-        try:
-            # A short window does not contain the files the explicit des rules name.
-            rationalize_time_partitions(
-                "des*_*.csv",
-                spec="generic",
-                root_dir=dest,
-                dry_run=False,
-                warn_on_remaining_overlap=True,
-            )
-        except Exception:
-            logger.exception("DES rationalize failed; DES files left as downloaded")
 
     logger.info("Revising filenames based on actual data extent")
     revise_filename_syear_eyear(os.path.join(dest, "*.csv"))

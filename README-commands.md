@@ -320,8 +320,10 @@ merge_files --merge-type merge --order last --pattern "<formatted_dir>/usgs_*.cs
 coarsen --help
 coarsen input.csv output.csv --grid 15min --qwidth 0.05 --heartbeat-freq 120min
 
-# rationalize overlapping instrument files on a fresh raw download (DES; populate_repo runs this)
+# plot DES instrument readings and priorities for a series (fetches data, writes nothing); overrides go in des_priority.yaml
+download_des --stations mrz --param ec --show-priorities --start 2007-06-01 --end 2009-06-01
+
+# rationalize overlapping time-partitioned files on a raw download (generic rule)
 rationalize_time_partitions --help
-rationalize_time_partitions "des*_*.csv" --spec des_rationalize_time_spec --root-dir <raw_dir> --dry-run
-rationalize_time_partitions "des*_*.csv" --spec des_rationalize_time_spec --root-dir <raw_dir>
+rationalize_time_partitions "<pattern>*.csv" --spec generic --root-dir <raw_dir> --dry-run
 ```

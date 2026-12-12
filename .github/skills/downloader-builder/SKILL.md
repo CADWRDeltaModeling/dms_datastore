@@ -13,7 +13,7 @@ Reference implementations, roughly in order of maturity: `download_noaa.py`, `do
 
 - **Does:** resolve a station request, query the provider for a time window, write one raw file per (station, subloc, param) request into `--dest`.
 - **May:** read a station registry (via `dstore_config`) to list stations and translate ids. Registries live in `config_data/` and work offline.
-- **Does not:** know repository roots, write into a repo, append to or reconcile with existing files, convert units, screen, or regularize. Those belong downstream (`reformat`, `auto_screen`, `update_repo`, dropbox reconcile). A downloader must run in a disconnected directory.
+- **Does not:** know repository roots, write into a repo, append to or reconcile with existing files, convert units, screen, or regularize. Those belong downstream (`reformat`, `auto_screen`, `update_repo`, dropbox reconcile). A downloader must run in a disconnected directory. Exception: `download_des` chooses one instrument at a time and brings mixed sampling rates to one frequency, so that a series does not depend on the download window (see the `repository-ingestion` skill).
 
 ## Three layers
 
@@ -86,7 +86,7 @@ Where a provider offers several frequencies or products, prefer a **deterministi
 Follow CDEC's model: each per-station call reports `success`, `exists` (skipped), or `no_data`.
 
 - **No data in the window** (station not yet operating, sensor absent) is not an error. Write no file, log `No data found for station=...` at INFO, and list them at the end (`Failed query stations ...`). Never write an empty file.
-- **Request or parse errors** (HTTP errors, API error payloads, malformed responses, timeouts after retries) are failures. Log per station and continue (log-and-quarantine for batch runs; nwis moves unparseable files to `quarantine/`), then raise at the end listing the failed stations. Do not swallow them.
+- **Request or parse errors** (HTTP errors, API error payloads, malformed responses, timeouts after retries) are failures of that station, which the program does not control. Log each one as a warning and continue (log-and-quarantine for batch runs; nwis moves unparseable files to `quarantine/`), and summarize the failed stations at the end. Do not swallow them, and do not halt the run for them: the downloader returns normally. Only failures that make the whole source unusable (credentials, inventory refresh, a persistent throttle such as `NoaaThrottleError`) raise.
 - Argument errors (bad freq, unknown station, `end` in the future) raise `ValueError` before any requests.
 
 ## Logging

@@ -38,6 +38,9 @@ dependencies:
   - httpx
   - pytest
   - pytest-runner
+  # DWR-DES downloads (Windows only) also need requests-negotiate-sspi; conda env
+  # files cannot restrict a package to one platform, so on Windows install it with
+  #   conda install -c conda-forge requests-negotiate-sspi   (or pip install dms_datastore[des])
   # - geopandas
   # - shapely
   # - requests

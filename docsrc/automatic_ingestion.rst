@@ -34,9 +34,8 @@ Pipeline
        SS->>RS: update_flagged_data
 
 1. **Download.** ``populate_repo`` or an individual downloader writes provider files to
-   staging ``raw``. For DES, ``populate_repo`` then runs ``rationalize_time_partitions``
-   so that overlapping instrument files do not overlap in time (see
-   `Multi-instrument records`_).
+   staging ``raw``. DES files arrive with one instrument at a time already chosen by
+   ``download_des`` (see :ref:`des-instrument-priority`).
 2. **Format.** ``reformat`` converts staging ``raw`` into staging ``formatted``;
    ``usgs_multi`` then splits or consolidates USGS multi-sensor files in place.
 3. **Gate and promote formatted.** ``spot_check`` compares the staged formatted set
@@ -60,59 +59,132 @@ repository silently. Gate definitions live in ``spot_check_spec.yaml``. Command
 examples are in :doc:`commands`.
 
 
-Multi-instrument records
-========================
+.. _des-instrument-priority:
 
-Some providers, notably DES, publish a station's record as several raw files, one per
-instrument or deployment, named with the years each covers (for example
-``des_mal@upper_60_ph_2000_2008.csv`` and ``des_mal@upper_60_ph_2004_2019.csv``). These
-files can overlap in time. The formatted series must use one instrument at any given
-time: values from different instruments are never mixed, and one instrument's gaps
-(including values the provider flagged as bad) are never filled from another.
+DES instrument priority
+=======================
 
-``rationalize_time_partitions`` enforces this on the raw tier, series by series:
+DES publishes a station's record as several datastreams (``result_id``), one per
+instrument or deployment, and these can overlap in time. The formatted series must use
+one instrument at any given time: values from different instruments are never mixed,
+and one instrument's gaps (including values the provider flagged as bad) are never
+filled from another.
 
-1. **Engulfed files are dropped.** A file whose filename year span lies within another
-   file's span is deleted, without being read. An engulfed instrument is treated as a
-   side deployment that the provider did not intend as the record.
-2. **Overlapping files are cut, not merged.** The remaining files are ordered by their
-   first valid value. Each newer file takes over at its first valid value and keeps the
-   record from then on; the older file is trimmed to end just before that time. There
-   is no hand-back to an older file.
-3. **Explicit rules override the default.** A rule in ``des_rationalize_cfg.yaml`` can
-   choose a different cut-over date, keep a short-lived instrument for a period, or hand
-   back to an earlier file. If the default would need a hand-back (a later file whose
-   data lie inside an earlier file's), the series is left unchanged and a warning asks
-   for an explicit rule.
+Planning from the inventory
+---------------------------
 
-Rationalization rewrites and renames raw files in place, and explicit rules refer to
-the file names as downloaded. Run it on a fresh download (as ``populate_repo`` does),
-use ``--dry-run`` to review the planned cut-overs, and do not rerun explicit rules on
-files they have already cut.
+For each (station, sublocation, parameter), ``download_des`` builds a plan from
+the full inventory and reading dates before looking at ``--start`` or ``--end``.
+The same instrument is selected at a given time regardless of the request window.
 
+1. **Eligibility.** Match the station and analyte; exclude non-continuous
+   intervals (visits, post-deployment checks, and pre-measurement calibration)
+   and saturation or NFU units. Probe depths map to sublocations; an
+   ``all`` or ``default`` request with one depth category is labeled
+   ``default``.
+2. **Spans.** Intersect the inventory deployment dates with the first and last
+   reading from the DES ``ReadingDates`` service. A difference of more than a
+   year between corresponding bounds is logged. An instrument with zero
+   readings or no overlap with its deployment is skipped. Missing or reversed
+   reading dates, or a resulting span starting before 1960 or ending more
+   than two days in the future, fail the series for a ``Main`` instrument;
+   other ranks are skipped.
+3. **Default selection.** Consider only ``Main`` instruments. Drop an
+   instrument if another covers its entire range of calendar years; for
+   identical year ranges, keep the later instrument in plan order. Each
+   remaining instrument takes over at the start of its validated span.
+   If usable instruments exist but none is ``Main``, an override is required.
 
-Frequency resolution in reformat
-================================
+Overriding and inspecting a plan
+--------------------------------
 
-DES raw files for one series are reformatted together into a single formatted series
-at a **single frequency**. When the files differ (for example an hourly early record
-and a 15-minute later one), ``reformat_freq_resolver_from_labels`` chooses the target
-(typically the finer one) and converts the other files:
+An entry in ``des_priority.yaml`` replaces the default plan for one series.
+The ``des_priority_spec`` config label locates the file. The following
+example switches MRZ upper electrical conductivity to an alternate instrument
+and then back during the record:
 
-- Files already at the target frequency are copied unchanged; native values are never
-  interpolated.
-- A converted file is interpolated only between **consecutive valid readings**. A
+.. code-block:: yaml
+
+   overrides:
+     - station: mrz
+       subloc: upper
+       param: ec
+       plan:
+         - {program_id: 100, equipment: "Schneider", result_id: 912, start: "${START}"}
+         - {program_id: 100, equipment: "YSI Sonde", result_id: 1323, start: "2004-09-21"}
+         - {program_id: 100, equipment: "YSI Sonde (In Situ)", result_id: 1577, start: "2007-10-01"}
+         - {program_id: 100, equipment: "YSI Sonde", result_id: 1323, start: "2008-08-20"}
+
+The ``start`` entries must increase; ``${START}``, allowed only on the first
+entry, leaves that entry unbounded below. The optional ``result_id`` must
+match the inventory and is required when the program and equipment name match
+more than one eligible datastream. An override may name non-``Main``
+instruments and may name the same instrument more than once.
+
+``download_des --stations <id> --param <param> --show-priorities`` fetches the readings
+of every eligible instrument within ``--start``/``--end`` (by default each instrument's
+full record) and plots them, writing no files. There is one panel per sublocation. Each
+instrument is drawn solid where the plan selects it and faint elsewhere, readings the
+provider rejected appear as grey points, dashed lines mark hand-overs, and the legend
+gives the ``program / equipment / result_id`` labels used in overrides. A full record
+can be large; narrow the window to look closely at a hand-over.
+
+Fetching and metadata
+----------------------
+
+Each assignment is clipped to the instrument's span and to the requested
+window. The new instrument owns the hand-over timestamp. A gap in the new
+instrument's readings does not extend the preceding assignment. The downloader
+checks the timestamps against the declared sampling interval before conversion.
+A clock offset that preserves the spacing is allowed.
+
+One raw file is written per series, with the years of the requested segments
+in its name. If a segment request fails or returns no readings within its
+bounds, the series is not written. The downloader logs the failure, continues
+with the other series, and returns a list of failures. No eligible data or no
+segments in the window is a no-data outcome, not a failed request. Setup
+failures, such as inventory access, stop the download.
+
+The raw header's instrument fields describe the last instrument downloaded.
+``priority_source`` records ``default`` or ``override``;
+``agency_instrument_history`` records the full plan's instrument periods
+independently of the request window. Each period includes its program,
+equipment, result ID, interval, units, and time bounds. The final period has a
+null end if its inventory deployment has no end date. ``reformat`` preserves
+the history and sets each shard's ``unit`` and ``agency_unit`` from the last
+period that began by the end of that year. A hand-over can change units
+(for example, turbidity from NTU to FNU); the shard label does not convert
+earlier readings in that year.
+
+Frequency resolution
+====================
+
+A DES series is written at a **single frequency** fixed by its whole plan, not by the
+window downloaded. When the plan's instruments differ (for example an hourly early
+record and a 15-minute later one), ``reformat_freq_resolver_from_labels`` selects
+the policy from the distinct intervals in order of first appearance. For DES,
+hourly then 15-minute resolves to 15-minute, while 10-minute then 15-minute
+resolves to the last entry's interval. Other mixed sequences fail the series.
+``download_des`` applies the selected policy separately to each segment:
+
+- Segments already at the target frequency are written unchanged; native values are
+  never interpolated.
+- A converted segment is interpolated only between **consecutive valid readings**. A
   target slot next to a missing or provider-rejected reading stays empty, so
   interpolation never bridges a gap or replaces a flagged value. For example, 10-minute
   readings at 00:10 and 00:20 fill the 15-minute slot at 00:15; if 00:20 is missing,
-  00:15 stays empty.
-- Converted values are rounded to the source file's typical precision.
+  00:15 stays empty. The same applies at a hand-over or download boundary if
+  one bracketing reading is outside the segment. Converted values carry the
+  DES flag ``A`` and the description ``Interpolated to common frequency``.
+- Converted values are rounded to the source's typical precision.
 
-Because the whole series is resolved to one frequency, every year of a series that
-contains a finer instrument is written at the finer frequency, including years that
-only ever had the coarser instrument. Readers that span repository files of differing
-frequency (``read_ts_repo``) raise an error unless a ``freq_resolver`` is supplied;
-the same interpolation rules apply there.
+Even a window containing only the earlier instrument uses the plan's target
+frequency. Files from a mixed-rate plan carry a
+``sampling_caveat`` header that ``reformat`` passes on to the formatted series.
+``reformat`` applies the same rules when it combines several raw files of one DES
+series. Readers that span repository files of differing frequency (``read_ts_repo``)
+raise an error unless a ``freq_resolver`` is supplied; the same interpolation rules
+apply there.
 
 
 How promotion reconciles staged and repository files
@@ -166,11 +238,11 @@ When to rebuild instead
 -----------------------
 
 Nightly reconciliation converges slowly for changes that affect old history broadly,
-such as a change in reformat or rationalization rules. Most old shards are not
+such as a change in instrument selection or formatting rules. Most old shards are not
 sampled, and a splice keeps repository values at the edges of a shard. After such a
 change, rebuild the affected provider instead:
 
-1. Rebuild staging (download, rationalize, reformat) with the new code.
+1. Rebuild staging (download and reformat) with the new code.
 2. Check that staging covers every series and year the repository holds for that
    provider, so nothing the provider no longer serves is lost.
 3. Remove that provider's files from repository ``formatted`` (and ``screened``, if it

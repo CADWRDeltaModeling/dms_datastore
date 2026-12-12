@@ -78,13 +78,26 @@ def _ordered_unique(seq):
 
 
 def reformat_freq_resolver_from_labels(freq_labels):
-    """
-    Frequency reconciliation policy for reformatted inputs.
+    """Choose a frequency reconciliation policy for ordered inputs.
 
-    Resolution is determined solely from the ordered sequence of input
-    frequencies. This avoids station-specific logic and keeps behavior
-    reproducible.
+    Parameters
+    ----------
+    freq_labels : iterable of str
+        Frequency labels in effective order, such as the instrument intervals
+        in a DES plan or the frequencies of raw files.
 
+    Returns
+    -------
+    str or None
+        Resolver name, or ``None`` if there is at most one distinct frequency.
+
+    Raises
+    ------
+    ValueError
+        If the input sequence has no supported transition.
+
+    Notes
+    -----
     Supported transitions:
 
     - h -> 6min      : resolve to 6min using asfreq (no interpolation)
@@ -191,13 +204,53 @@ def _years_covered_by_valid_data(ts):
     return sorted(pd.Index(years).unique().tolist())
 
 
-def build_des_year_metadata(raw_files, caveat_text=DES_METADATA_CAVEAT):
-    """
-    Choose one metadata dict per output year for a grouped DES logical series.
+def _history_entry_for_year(history, year):
+    """Find the last instrument period that began by the end of a year.
 
-    Policy:
-      the last raw file in chronological/effective order that covers a given year
-      supplies that year's metadata.
+    Parameters
+    ----------
+    history : list of dict
+        Instrument periods in time order, each with a ``start`` timestamp.
+    year : int
+        Calendar year to label.
+
+    Returns
+    -------
+    dict or None
+        Last matching period, or ``None`` if none had begun.
+    """
+    year_end = pd.Timestamp(year=int(year), month=12, day=31, hour=23, minute=59)
+    chosen = None
+    for entry in history:
+        if pd.Timestamp(entry["start"]) <= year_end:
+            chosen = entry
+    return chosen
+
+
+def build_des_year_metadata(raw_files, caveat_text=DES_METADATA_CAVEAT):
+    """Choose yearly shard metadata for a grouped DES logical series.
+
+    The last raw file in sorted path order with valid data in a year supplies
+    that year's metadata. If it carries ``agency_instrument_history``,
+    ``unit`` and ``agency_unit`` describe the last instrument period that
+    began by the end of the year.
+
+    Parameters
+    ----------
+    raw_files : sequence of path-like
+        Raw files for one DES series, with names that sort in effective order.
+    caveat_text : str, optional
+        Note included in each output header about metadata time precision.
+
+    Returns
+    -------
+    dict
+        Metadata dictionaries keyed by calendar year.
+
+    Raises
+    ------
+    ValueError
+        If no files are supplied or no yearly metadata can be derived.
     """
     if not raw_files:
         raise ValueError("raw_files may not be empty")
@@ -209,10 +262,15 @@ def build_des_year_metadata(raw_files, caveat_text=DES_METADATA_CAVEAT):
         meta = infer_internal_meta_for_file(fpath)
         ts = read_ts(fpath, force_regular=True)
         years = _years_covered_by_valid_data(ts)
+        history = meta.get("agency_instrument_history")
 
         for yr in years:
             chosen = dict(meta)
             chosen["metadata_time_precision_caveat"] = caveat_text
+            entry = _history_entry_for_year(history, yr) if history else None
+            if entry is not None:
+                chosen["unit"] = entry["unit"]
+                chosen["agency_unit"] = entry["agency_unit"]
             year_meta[int(yr)] = chosen
 
     if not year_meta:
@@ -220,12 +278,21 @@ def build_des_year_metadata(raw_files, caveat_text=DES_METADATA_CAVEAT):
 
     return year_meta
 def merge_grouped_raw_des(raw_files):
-    """
-    Read DES raw files one at a time with read_ts, preserve source-specific business
-    logic, then merge explicitly at the end.
+    """Read, reconcile, and merge raw files for one DES logical series.
 
-    Later files have priority in overlaps. Frequency reconciliation is determined
-    from the ordered sequence of per-file frequencies.
+    Later files in sorted path order have priority in overlaps. Their
+    frequencies are reconciled in that same order. This step merges files,
+    not instruments.
+
+    Parameters
+    ----------
+    raw_files : sequence of path-like
+        Raw files for one DES series, with names that sort in effective order.
+
+    Returns
+    -------
+    pandas.DataFrame or None
+        Merged readings, or ``None`` if no file has sufficient valid data.
     """
     if not raw_files:
         raise ValueError("raw_files may not be empty")
@@ -618,6 +685,10 @@ def infer_internal_meta_for_file(fpath):
             raise ValueError(
                 f"yaml could not be read for agency_unit and unit:\n{yml}\nFile:{fpath}"
             )
+        if "sampling_caveat" in yml:
+            meta_out["sampling_caveat"] = yml["sampling_caveat"]
+        if "agency_instrument_history" in yml:
+            meta_out["agency_instrument_history"] = yml["agency_instrument_history"]
     elif source == "noaa":
         meta_out["unit"] = read_yaml_header(fpath)["unit"]
 

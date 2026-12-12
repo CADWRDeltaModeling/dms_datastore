@@ -35,10 +35,21 @@ This utility allows downloading data from the DWR-NCRO web services. They have e
 DWR-DES (DISE)
 ==============
 
-DWR Division of Environmental Services has been renamed but the name has not yet been updated here. 
-These web services are internal to DWR. External users can get reformatted/screened data from our group or request data 
-from DWR liasons who are identified on CDEC on a per-station basis.
+These web services are internal to DWR and require Windows integrated
+authentication via ``requests-negotiate-sspi``. External users can obtain
+formatted or screened data from the repository maintainers or contact the DWR
+liaison listed for the station in CDEC.
+
+See :ref:`des-instrument-priority` for how the downloader selects instruments,
+applies overrides, and handles sampling-rate changes.
 
 .. click:: dms_datastore.download_des:download_des_cli
     :prog: download_des
+
+Python API
+----------
+
+.. autofunction:: dms_datastore.download_des.des_download
+
+.. autofunction:: dms_datastore.download_des.des_show_priorities
 

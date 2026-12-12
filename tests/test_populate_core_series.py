@@ -297,7 +297,6 @@ def core_run(tmp_path, monkeypatch):
     """Run populate_core_series with fake downloads writing the given raw files."""
     orig = pcs.resolve_download_plan
     monkeypatch.setattr(pcs, "resolve_download_plan", lambda df: orig(df, registry=REGISTRY))
-    monkeypatch.setattr(pcs, "rationalize_time_partitions", lambda *a, **k: None)
     dest = tmp_path / "raw"
     dest.mkdir()
     monkeypatch.chdir(tmp_path)  # revise_filename_syear_eyear may create ./quarantine
@@ -416,20 +415,6 @@ def test_other_sources_are_not_retried(core_run):
     manifest = "station_id,param,subloc,priority\nsrh,ec,default,important\n"
     core_run({}, manifest, downloader=lambda source, *a: calls.append(source), retries=3)
     assert calls == ["des"]
-
-
-def test_des_rationalize_failure_does_not_skip_the_completeness_check(core_run, monkeypatch):
-    seen = {}
-
-    def broken(*args, **kwargs):
-        seen.update(kwargs)
-        raise ValueError("include fname not found in pool")
-
-    monkeypatch.setattr(pcs, "rationalize_time_partitions", broken)
-    manifest = "station_id,param,subloc,priority\nsrh,ec,default,critical\n"
-    report = core_run({"des": ["des_srh_70_ec_2026_2026.csv"]}, manifest)
-    assert report.status.tolist() == ["ok"]
-    assert seen["spec"] == "generic"
 
 
 # ---------------------------------------------------------------------

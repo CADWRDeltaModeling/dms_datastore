@@ -159,15 +159,14 @@ warning. A selected forecast must have hourly coverage; missing hours are not
 interpolated across. Use ``--skip-processing`` for subsets only or
 ``--process-only`` to reuse them.
 
-Stage 1b: Rationalize overlapping instrument files (DES; run by ``populate_repo``)
+Stage 1b: Review DES instrument priorities (optional; fetches data, writes nothing)
 
 .. code-block:: bash
 
-   rationalize_time_partitions "des*_*.csv" --spec des_rationalize_time_spec --root-dir <raw_dir> --dry-run
-   rationalize_time_partitions "des*_*.csv" --spec des_rationalize_time_spec --root-dir <raw_dir>
+   download_des --stations mrz --param ec --show-priorities --start 2007-06-01 --end 2009-06-01
 
-Run on a fresh download; it rewrites raw files in place. See
-:doc:`automatic_ingestion` (Multi-instrument records).
+``download_des`` writes DES series one instrument at a time, planned from the full
+inventory; overrides go in ``des_priority.yaml``. See :ref:`des-instrument-priority`.
 
 Stage 2: Reformat raw → formatted
 

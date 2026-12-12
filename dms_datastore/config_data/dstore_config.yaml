@@ -9,7 +9,7 @@ dropbox_daily: dropbox_daily.yaml
 file_deletion_list: non_15_min_files_checked.txt
 compare_excepts_formatted: compare_excepts_formatted.txt
 compare_excepts_screened: compare_excepts_screened.txt
-des_rationalize_time_spec: des_rationalize_cfg.yaml
+des_priority_spec: des_priority.yaml
 repo_base: "//cnrastore-bdo/Modeling_Data/repo"
 spot_check_spec: spot_check_spec.yaml
 usgs_usbr_transition_list: "usgs_usbr_transition_list.csv"
