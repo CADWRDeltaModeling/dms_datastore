@@ -209,8 +209,17 @@ def test_unit_change_is_an_instrument_handover(des):
     assert meta["unit"] == "FNU"
 
 
-def test_reformat_labels_each_year_with_the_unit_in_effect(des):
+def test_reformat_labels_each_year_with_the_unit_in_effect(
+    des, tmp_path, monkeypatch
+):
+    from dms_datastore import dstore_config
     from dms_datastore.reformat import build_des_year_metadata
+
+    repos = dstore_config.config["repos"]
+    formatted = dict(repos["formatted"], root=str(tmp_path))
+    formatted.pop("alt", None)
+    monkeypatch.setitem(repos, "formatted", formatted)
+    monkeypatch.setattr(dstore_config, "_repo_cache", None)
 
     files = des.run("2020-12-31", "2022-01-01", **TURBIDITY)
     year_meta = build_des_year_metadata([str(des.dest / files[0])])
