@@ -1,9 +1,9 @@
-"""Download NOAA GFS 0.25-degree forecasts as daily Pacific SCHISM sflux files.
+"""Download NOAA GFS 0.25-degree forecasts as daily UTC SCHISM sflux files.
 
 State variables are interpolated hourly after lead 120. Precipitation and
 radiation averages are de-averaged into separate forecast intervals and held
 constant within each interval, preserving their water/energy integrals.
-Pacific calendar days use America/Los_Angeles, including daylight saving time.
+Calendar days are UTC days (00:00 to 24:00 UTC), so every file has 24 hourly records.
 Use --source s3 for historical runs from the public NOAA AWS archive; the
 default NOMADS source supports server-side geographic filtering for recent runs.
 """
@@ -18,16 +18,14 @@ from urllib.request import Request, urlopen
 
 import click
 import numpy as np
-import pytz
 try:
 	from dms_datastore.logging_config import configure_logging, resolve_loglevel
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution
 	from logging_config import configure_logging, resolve_loglevel
 
 
-LAT_BOUNDS = (37.36, 39.0)
-LON_BOUNDS = (-123.023, -121.16)
-PACIFIC = pytz.timezone("America/Los_Angeles")
+LAT_BOUNDS = (37.0, 39.5)
+LON_BOUNDS = (-123.75, -120.5)
 FLUX_NAMES = ("prate", "dlwrf", "dswrf")
 STATE_NAMES = ("stmp", "spfh", "uwind", "vwind", "prmsl")
 FIELD_NAMES = STATE_NAMES + FLUX_NAMES
@@ -79,22 +77,22 @@ def forecast_hours(max_hour=384):
 
 
 def complete_sflux_days(initialization, first_hour, last_hour):
-	"""Map complete Pacific dates to integer UTC leads at hourly interval starts.
+	"""Map complete UTC dates to integer UTC leads at hourly interval starts.
 
-	Both state interpolation and flux coverage must extend to the next local
+	Both state interpolation and flux coverage must extend to the next UTC
 	midnight. Leading/trailing partial days are omitted, never extrapolated.
 	"""
 	if initialization.tzinfo is None or first_hour >= last_hour:
 		raise ValueError("Need a timezone-aware initialization and increasing coverage")
-	first_date = (initialization + timedelta(hours=int(first_hour))).astimezone(PACIFIC).date()
-	last_date = (initialization + timedelta(hours=int(last_hour))).astimezone(PACIFIC).date()
+	first_date = (initialization + timedelta(hours=int(first_hour))).astimezone(timezone.utc).date()
+	last_date = (initialization + timedelta(hours=int(last_hour))).astimezone(timezone.utc).date()
 	result = {}
 	valid_date = first_date
 	while valid_date <= last_date:
-		midnight = PACIFIC.localize(datetime.combine(valid_date, time.min))
-		next_midnight = PACIFIC.localize(datetime.combine(valid_date + timedelta(days=1), time.min))
-		start = int((midnight.astimezone(timezone.utc) - initialization).total_seconds() / 3600)
-		stop = int((next_midnight.astimezone(timezone.utc) - initialization).total_seconds() / 3600)
+		midnight = datetime.combine(valid_date, time.min, tzinfo=timezone.utc)
+		next_midnight = datetime.combine(valid_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+		start = int((midnight - initialization).total_seconds() / 3600)
+		stop = int((next_midnight - initialization).total_seconds() / 3600)
 		if first_hour <= start and stop <= last_hour:
 			result[valid_date] = list(range(start, stop))
 		valid_date += timedelta(days=1)
@@ -442,7 +440,7 @@ def hourly_fields(hours, records):
 
 def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 				lat_bounds=LAT_BOUNDS, lon_bounds=LON_BOUNDS, source="nomads"):
-	"""Write one complete Pacific day using the RRFS/hrrr3 sflux schema.
+	"""Write one complete UTC day using the RRFS/hrrr3 sflux schema.
 
 	Parameters
 	----------
@@ -451,7 +449,7 @@ def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 	initialization : datetime
 		UTC forecast initialization, saved as a global attribute.
 	valid_date : datetime.date
-		Pacific calendar date; contains 23, 24, or 25 hourly records.
+		UTC calendar date; contains 24 hourly records.
 	fields : dict
 		Eight float arrays of shape (time, ny_grid, nx_grid).
 	lat, lon : array_like
@@ -468,17 +466,13 @@ def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 	"""
 	import xarray as xr
 
-	midnight = PACIFIC.localize(datetime.combine(valid_date, time.min))
-	next_midnight = PACIFIC.localize(datetime.combine(valid_date + timedelta(days=1), time.min))
-	count = int((next_midnight.astimezone(timezone.utc) - midnight.astimezone(timezone.utc)).total_seconds() / 3600)
+	count = 24
 	if set(fields) != set(FIELD_NAMES) or lat.shape != lon.shape or lat.ndim != 2:
 		raise ValueError("Need eight sflux fields and matching 2-D coordinates")
 	for name, values in fields.items():
 		if values.shape != (count,) + lat.shape or not np.isfinite(values).all():
 			raise ValueError(f"Invalid daily shape/values for {name}")
 	dimensions = ("time", "ny_grid", "nx_grid")
-	offset = midnight.strftime("%z")
-	offset = offset[:3] + ":" + offset[3:]
 	dataset = xr.Dataset(
 		{name: (dimensions, np.asarray(fields[name], dtype="float32")) for name in FIELD_NAMES},
 		coords={"time": np.round(np.arange(count, dtype="float32") / 24, 6),
@@ -488,8 +482,8 @@ def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 	dataset.time.attrs = {
 		"long_name": "Time", "standard_name": "time",
 		"base_date": [valid_date.year, valid_date.month, valid_date.day, 0, 0],
-		"units": f"days since {valid_date:%Y-%m-%d} 00:00:00 {offset}",
-		"timezone": "America/Los_Angeles",
+		"units": f"days since {valid_date:%Y-%m-%d} 00:00:00 UTC",
+		"timezone": "UTC",
 	}
 	dataset.lat.attrs = {"units": "degrees_north", "long_name": "Latitude", "standard_name": "latitude"}
 	dataset.lon.attrs = {"units": "degrees_east", "long_name": "Longitude", "standard_name": "longitude"}
@@ -504,7 +498,7 @@ def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 		"program": "GFS", "title": "Subsetted forecast atmospheric data for Bay-Delta SCHISM",
 		"time_of_preparation": datetime.now().strftime("%Y%m%d"),
 		"forecast_start_time_utc": initialization.strftime("%Y-%m-%dT%H:%M:%SZ"),
-		"valid_date_pacific": valid_date.isoformat(), "valid_timezone": "America/Los_Angeles",
+		"valid_date_utc": valid_date.isoformat(), "valid_timezone": "UTC",
 		"geospatial_lat_min": lat_bounds[0], "geospatial_lat_max": lat_bounds[1],
 		"geospatial_lon_min": lon_bounds[0], "geospatial_lon_max": lon_bounds[1],
 		"source": SOURCE_DESCRIPTIONS[source], "download_source": source,
@@ -525,10 +519,10 @@ def write_sflux(output_path, initialization, valid_date, fields, lat, lon,
 
 def process_gfs(initialization, hours, records, output_dir, lat_bounds=LAT_BOUNDS,
 				lon_bounds=LON_BOUNDS, overwrite=False, source="nomads"):
-	"""Convert a run to complete Pacific-day files, without accessing NOAA.
+	"""Convert a run to complete UTC-day files, without accessing NOAA.
 
 	Files are OUTPUT/YYYY/gfs_YYYYMMDDHH.nc, where YYYYMMDD is the valid
-	Pacific date and HH is the UTC cycle. Existing outputs are reused only if
+	UTC date and HH is the UTC cycle. Existing outputs are reused only if
 	their initialization, bounding box, source, and schema match this request.
 	The optional source ("nomads" or "s3") is stored in the NetCDF metadata.
 	"""
@@ -539,7 +533,7 @@ def process_gfs(initialization, hours, records, output_dir, lat_bounds=LAT_BOUND
 	leads, fields, lat, lon = hourly_fields(hours, records)
 	days = complete_sflux_days(initialization, leads[0], leads[-1] + 1)
 	if not days:
-		raise ValueError("Forecast coverage contains no complete Pacific days")
+		raise ValueError("Forecast coverage contains no complete UTC days")
 	paths = []
 	for valid_date, day_leads in days.items():
 		path = Path(output_dir) / f"{valid_date:%Y}" / f"gfs_{valid_date:%Y%m%d}{initialization:%H}.nc"
@@ -596,7 +590,7 @@ def _validate_max_hour(ctx, param, value):
 
 @click.command(
 	context_settings={"help_option_names": ["-h", "--help"]},
-	help="Download NOAA GFS forecasts and write daily Pacific SCHISM sflux files.",
+	help="Download NOAA GFS forecasts and write daily UTC SCHISM sflux files.",
 	epilog="""\
 \b
 Examples:
@@ -606,7 +600,7 @@ Examples:
 
 \b
 Notes:
-  The default 384-hour run covers at least 15 complete Pacific days.
+  The default 384-hour run covers at least 15 complete UTC days.
   NOMADS retains only recent runs; S3 provides archived runs where available.
   S3 transfers global forcing fields, then crops locally (larger downloads).
   Cached subsets support --process-only; use the same --source as the cache.""",
@@ -625,7 +619,7 @@ Notes:
 @click.option("--lon-bounds", type=float, nargs=2, default=LON_BOUNDS, metavar="WEST EAST", callback=_validate_bounds, help="Longitude bounds")
 @click.option("-o", "--dest", "--output-dir", "dest_dir", type=click.Path(path_type=Path), default=Path("./gfs_download"), show_default=True, help="Output root for downloaded/processed GFS files")
 @click.option("--process-only", is_flag=True, help="Process cached GRIB subsets without network access")
-@click.option("--dry-run", is_flag=True, help="Show forecast leads and Pacific days without downloading")
+@click.option("--dry-run", is_flag=True, help="Show forecast leads and UTC days without downloading")
 @click.option("--overwrite", is_flag=True, help="Replace cached GRIB and daily NetCDF files")
 @click.option("--logdir", type=click.Path(path_type=Path), default=Path("logs"), show_default=True, help="Directory for log files")
 @click.option("--quiet", is_flag=True, help="Suppress console logging")
@@ -662,8 +656,8 @@ def download_gfs_cli(date, start, end, cycles, max_hour, source, lat_bounds, lon
 				initialization = datetime.combine(valid_run_date, time(cycle), tzinfo=timezone.utc)
 				days = complete_sflux_days(initialization, hours[0], hours[-1])
 				if not days:
-					raise ValueError("Requested forecast has no complete Pacific day; increase --max-hour")
-				logger.info("%s %s: %d native files, f%03d..f%03d, %d complete Pacific days",
+					raise ValueError("Requested forecast has no complete UTC day; increase --max-hour")
+				logger.info("%s %s: %d native files, f%03d..f%03d, %d complete UTC days",
 							source.upper(), initialization.isoformat(), len(hours), hours[0], hours[-1], len(days))
 				for day, day_hours in days.items():
 					logger.info("  %s: %d hourly records", day, len(day_hours))
