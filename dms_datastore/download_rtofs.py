@@ -49,7 +49,7 @@ LEAD_TIME = re.compile(r"(?:_|\.)([fn])(\d{2,3})(?:_|\.)")
 LAT_LON_BOUNDS = {"lat": (37, 39), "lon": (236, 239)}
 RTOFS_POINT_COORDS_UTM10N = (
 	(508879.733, 4157870.920),
-	(539094.454,  4140103.110), 
+	(560470.9, 4098881.8),
 	(503429.325, 4204146.620),
 )
 RTOFS_POINT_NAMES = ("middle", "monterey", "point_reyes")
