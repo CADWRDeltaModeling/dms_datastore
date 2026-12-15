@@ -11,6 +11,7 @@ from dms_datastore.download_rtofs import download_rtofs_cli
 from dms_datastore.download_stofs2d import download_stofs2d_cli
 from dms_datastore.download_cdec import download_cdec_cli
 from dms_datastore.download_nwis import download_nwis_cli
+from dms_datastore.download_usgs import download_usgs_cli
 from dms_datastore.download_des import download_des_cli
 from dms_datastore.download_ncro import download_ncro_cli
 from dms_datastore.download_mokelumne import download_mokelumne_cli
@@ -65,6 +66,7 @@ cli.add_command(download_rtofs_cli, "download_rtofs")
 cli.add_command(download_stofs2d_cli, "download_stofs2d")
 cli.add_command(download_cdec_cli, "download_cdec")
 cli.add_command(download_nwis_cli, "download_nwis")
+cli.add_command(download_usgs_cli, "download_usgs")
 cli.add_command(download_des_cli, "download_des")
 cli.add_command(download_ncro_cli, "download_ncro")
 cli.add_command(download_mokelumne_cli, "download_mokelumne")

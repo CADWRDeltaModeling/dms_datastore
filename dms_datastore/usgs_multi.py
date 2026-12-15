@@ -122,6 +122,10 @@ def usgs_multivariate(pat, outfile):
         ("m13", "306207", "vertical"),
         ("c24", "287157", "vertical"),
         ("c24", "287159", "upward"),
+        # time_series_id values from the USGS Water Data OGC API (download_usgs),
+        # which replaced the numeric NWIS method ids above
+        ("c24", "5de508bbe8f140b9a40411643e1de4dd", "vertical"),
+        ("c24", "b64203c0cb2d426d8495c3631e2347d6", "upward"),
     ]
 
     logger.info("Start scanning phase looking for multivariate entries")
