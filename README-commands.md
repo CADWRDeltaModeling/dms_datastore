@@ -113,7 +113,7 @@ download_gfs --date 2026-10-19 --dest <gfs_dir> --dry-run
 # RRFS atmospheric forcing (not a station repository download)
 download_rrfs --date 2026-10-16 --sflux --dest <rrfs_dir> --dry-run
 
-# RTMA hourly analyses converted to Pacific-civil-day NetCDF
+# RTMA hourly analyses converted to UTC-day NetCDF
 download_rtma --date 2024-11-25 --dest <rtma_dir> --dry-run
 
 # WCOFS forecast products (not a station repository download)
@@ -163,9 +163,8 @@ With `--no-subset`, original files remain under `<rtofs_dir>/rtofs.YYYYMMDD`.
 
 `download_rtma` downloads CONUS RTMA analyses from `noaa-rtma-pds`, crops
 to the RRFS/HRRR default box, and writes `YYYY/rtma_YYYYMMDD00.nc` for
-each complete Pacific civil day. Days have 23, 24 or 25 hourly records
-depending on daylight-saving time; source UTC dates can differ from the
-requested Pacific date. Use `--start` and `--end` for inclusive date ranges
+each complete UTC day. Days have 24 hourly records; `--date` and the
+`--start`/`--end` range are UTC dates. Use `--start` and `--end` for inclusive date ranges
 and `--lat-bounds` / `--lon-bounds` to change the crop. Each source record's
 actual GRIB timestamp is checked. Indexed byte-range downloads are temporary;
 `--dry-run` reports source sizes without downloading data.
@@ -175,13 +174,14 @@ The archive uses `.grb2` through 2014-01-28 13Z, `.grb2_ext` from
 Historical objects without an adjacent index are downloaded in full (typically
 60–70 MB per hour), then cropped; dry runs report the full object size. Data
 availability is subject to missing archive hours and grid coverage; incomplete
-Pacific days cannot be written.
+UTC days cannot be written.
 
-The NetCDF grid/time layout follows RRFS, but contains only `stmp`, `spfh`,
+The NetCDF grid layout follows RRFS, but the time layout is days since UTC midnight
+and contains only `stmp`, `spfh`,
 `uwind`, `vwind`, and `pres` (surface pressure). RTMA's analysis does not
 provide RRFS's mean-sea-level pressure, precipitation rate or radiation in
 this product; these files alone are not complete RRFS forcing. The default
-date is yesterday in Pacific time. Missing source hours fail the whole day.
+date is yesterday in UTC. Missing source hours fail the whole day.
 Grid-relative RTMA winds are rotated to eastward/northward components.
 An existing daily file is reused only when its bounds and structure match.
 The standalone command is available after reinstalling the package; the

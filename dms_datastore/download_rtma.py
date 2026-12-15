@@ -2,7 +2,7 @@
 """Download CONUS RTMA hourly analyses and write cropped daily NetCDF files.
 
 The NOAA archive supplies 2.5-km native NDFD grid analyses, not forecasts.
-Daily output follows download_rrfs's Pacific-civil-day grid/time layout, but
+Daily output covers one UTC calendar day with the RRFS grid/time layout, but
 only includes fields present in RTMA: stmp, spfh, uwind, vwind, and pres.
 Surface pressure is not mean-sea-level pressure; RTMA does not supply the
 RRFS precipitation-rate or radiation fields in its 2dvaranl product.
@@ -13,7 +13,6 @@ from contextlib import nullcontext
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zoneinfo import ZoneInfo
 
 import click
 from botocore.exceptions import BotoCoreError, ClientError
@@ -35,7 +34,6 @@ except ModuleNotFoundError as error:  # pragma: no cover - direct script executi
 
 
 BUCKET = "noaa-rtma-pds"
-PACIFIC = ZoneInfo("America/Los_Angeles")
 EXT_START = datetime(2014, 1, 28, 14, tzinfo=timezone.utc)
 WEXP_START = datetime(2017, 5, 1, 18, tzinfo=timezone.utc)
 FIELD_PATTERNS = {
@@ -61,11 +59,10 @@ def rtma_key(valid_time):
             f"rtma2p5.t{valid_time:%H}z.2dvaranl_ndfd.grb2{suffix}")
 
 
-def pacific_day_hours(day):
-    """Return UTC instants for a complete Pacific civil day, including DST."""
-    start = datetime.combine(day, time.min, tzinfo=PACIFIC).astimezone(timezone.utc)
-    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=PACIFIC).astimezone(timezone.utc)
-    return [start + timedelta(hours=hour) for hour in range(int((end - start).total_seconds() // 3600))]
+def utc_day_hours(day):
+    """Return the 24 UTC analysis instants of a UTC calendar day."""
+    start = datetime.combine(day, time.min, tzinfo=timezone.utc)
+    return [start + timedelta(hours=hour) for hour in range(24)]
 
 
 def _selected_ranges(downloader, valid_time):
@@ -182,12 +179,9 @@ def write_rtma_day(output_path, day, valid_times, samples, lat, lon, lat_bounds,
     import numpy as np
     import xarray as xr
 
-    if valid_times != pacific_day_hours(day) or len(samples) != len(valid_times):
-        raise ValueError("RTMA output requires every hourly analysis in the Pacific day")
+    if valid_times != utc_day_hours(day) or len(samples) != len(valid_times):
+        raise ValueError("RTMA output requires every hourly analysis in the UTC day")
     start = valid_times[0]
-    midnight = datetime.combine(day, time.min, tzinfo=PACIFIC)
-    offset = midnight.strftime("%z")
-    offset = f"{offset[:3]}:{offset[3:]}"
     dims = ("time", "ny_grid", "nx_grid")
     dataset = xr.Dataset(
         {name: (dims, np.stack([sample[name] for sample in samples]).astype("float32"))
@@ -202,8 +196,8 @@ def write_rtma_day(output_path, day, valid_times, samples, lat, lon, lat_bounds,
     dataset.time.attrs = {
         "long_name": "Time", "standard_name": "time",
         "base_date": [day.year, day.month, day.day, 0, 0],
-        "units": f"days since {day:%Y-%m-%d} 00:00:00 {offset}",
-        "timezone": "America/Los_Angeles",
+        "units": f"days since {day:%Y-%m-%d} 00:00:00 UTC",
+        "timezone": "UTC",
     }
     dataset.lat.attrs = {"units": "degrees_north", "standard_name": "latitude", "long_name": "Latitude"}
     dataset.lon.attrs = {"units": "degrees_east", "standard_name": "longitude", "long_name": "Longitude"}
@@ -216,7 +210,7 @@ def write_rtma_day(output_path, day, valid_times, samples, lat, lon, lat_bounds,
         "creator_institution": "NOAA", "program": "RTMA",
         "title": "Subsetted RTMA atmospheric analyses",
         "source_bucket": BUCKET, "source_product": "rtma2p5 2dvaranl_ndfd",
-        "valid_date_pacific": day.isoformat(), "valid_timezone": "America/Los_Angeles",
+        "valid_date_utc": day.isoformat(), "valid_timezone": "UTC",
         "geospatial_lat_min": lat_bounds[0], "geospatial_lat_max": lat_bounds[1],
         "geospatial_lon_min": lon_bounds[0], "geospatial_lon_max": lon_bounds[1],
     }
@@ -241,11 +235,11 @@ def _existing_output_matches(path, day, lat_bounds, lon_bounds):
     try:
         with xr.open_dataset(path, decode_times=False) as dataset:
             attributes = {
-                "source_bucket": BUCKET, "valid_date_pacific": day.isoformat(),
+                "source_bucket": BUCKET, "valid_date_utc": day.isoformat(),
                 "geospatial_lat_min": lat_bounds[0], "geospatial_lat_max": lat_bounds[1],
                 "geospatial_lon_min": lon_bounds[0], "geospatial_lon_max": lon_bounds[1],
             }
-            hours = len(pacific_day_hours(day))
+            hours = len(utc_day_hours(day))
             return (
                 all(dataset.attrs.get(key) == value for key, value in attributes.items())
                 and set(FIELD_PATTERNS).issubset(dataset.data_vars)
@@ -263,7 +257,7 @@ def _existing_output_matches(path, day, lat_bounds, lon_bounds):
 
 def download_rtma(output_dir, downloader, day, lat_bounds=HRRR_LAT_BOUNDS,
                   lon_bounds=HRRR_LON_BOUNDS, overwrite=False, dry_run=False):
-    """Download and convert a complete Pacific civil day of CONUS RTMA analyses.
+    """Download and convert a complete UTC calendar day of CONUS RTMA analyses.
 
     Parameters
     ----------
@@ -272,7 +266,7 @@ def download_rtma(output_dir, downloader, day, lat_bounds=HRRR_LAT_BOUNDS,
     downloader : S3Downloader
         Unsigned client for noaa-rtma-pds.
     day : datetime.date
-        Pacific civil date to download.
+        UTC calendar date to download.
     lat_bounds, lon_bounds : pair of float
         Latitude and longitude crop bounds, matching RRFS defaults.
     overwrite, dry_run : bool
@@ -297,7 +291,7 @@ def download_rtma(output_dir, downloader, day, lat_bounds=HRRR_LAT_BOUNDS,
             logger.info("Already available: %s", output_path)
             return True
         logger.warning("Existing file does not match the requested RTMA day and bounds; rebuilding: %s", output_path)
-    valid_times = pacific_day_hours(day)
+    valid_times = utc_day_hours(day)
     samples = []
     grid_lat = grid_lon = None
     total = 0
@@ -334,13 +328,13 @@ def download_rtma(output_dir, downloader, day, lat_bounds=HRRR_LAT_BOUNDS,
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]},
-               help="Download hourly CONUS RTMA analyses as daily Pacific-time NetCDF files.")
+               help="Download hourly CONUS RTMA analyses as daily UTC NetCDF files.")
 @click.option("-d", "--date", type=click.DateTime(formats=["%Y-%m-%d"]),
-              help="Pacific date (default: yesterday in Pacific time).")
+              help="UTC date (default: yesterday in UTC).")
 @click.option("-sdate", "--start", type=click.DateTime(formats=["%Y-%m-%d"]),
-              help="First Pacific date, inclusive.")
+              help="First UTC date, inclusive.")
 @click.option("-edate", "--end", type=click.DateTime(formats=["%Y-%m-%d"]),
-              help="Last Pacific date, inclusive.")
+              help="Last UTC date, inclusive.")
 @click.option("-o", "--dest", "output_dir", type=click.Path(path_type=Path), default=Path("rtma_data"),
               show_default=True, help="Output directory.")
 @click.option("--lat-bounds", type=(float, float), default=HRRR_LAT_BOUNDS, show_default=True)
@@ -368,7 +362,7 @@ def download_rtma_cli(date, start, end, output_dir, lat_bounds, lon_bounds,
     level, console = resolve_loglevel(debug=debug, quiet=quiet)
     configure_logging(package_name="dms_datastore", level=level, console=console,
                       logdir=None if dry_run else logdir, logfile_prefix="download_rtma")
-    first = (start or date).date() if start or date else datetime.now(PACIFIC).date() - timedelta(days=1)
+    first = (start or date).date() if start or date else datetime.now(timezone.utc).date() - timedelta(days=1)
     last = end.date() if end else first
     downloader = S3Downloader(BUCKET)
     success = True

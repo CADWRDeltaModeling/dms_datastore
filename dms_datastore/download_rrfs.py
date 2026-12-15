@@ -25,13 +25,12 @@ Full CONUS 3-km files are ~340 MB (2dfld) to ~560 MB (prslev). Use --vars to
 download only matching GRIB records via the .idx byte index (HTTP range requests).
 
 f001-f084 from the 00Z cycle, crops to the HRRR lat/lon box, and writes one file
-per complete America/Los_Angeles day as OUTPUT/YYYY/rrfs_YYYYMMDD00.nc. The time
-coordinate counts days since each file's Pacific midnight; valid_date_pacific identifies the
-local date. Local civil time includes PST/PDT daylight-saving transitions.
+per complete UTC day as OUTPUT/YYYY/rrfs_YYYYMMDD00.nc. The time coordinate
+counts days since each file's UTC midnight; valid_date_utc records the UTC date.
 --sflux reproduces the dms_datastore hrrr3.py schema: it defaults to f001-f084
 from the 00Z cycle, crops to the HRRR lat/lon box, and writes one file per complete
-America/Los_Angeles day as OUTPUT/YYYY/rrfs_YYYYMMDD00.nc. Its time coordinate
-counts days since each file's Pacific midnight, while valid_date_pacific records the local date.
+UTC day as OUTPUT/YYYY/rrfs_YYYYMMDD00.nc. Its time coordinate counts days since
+each file's UTC midnight, while valid_date_utc records the UTC date.
 """
 
 import logging
@@ -224,7 +223,7 @@ def write_sflux(
     grib_paths : sequence of Path
         One GRIB2 file per lead hour containing the SFLUX_NAMES records.
     lead_hours : sequence of int
-        Forecast hours of grib_paths; output time is days since local midnight.
+        Forecast hours of grib_paths; output time is days since UTC midnight.
     date : datetime
         Cycle date.
     cycle : int
@@ -234,7 +233,7 @@ def write_sflux(
     lat_bounds, lon_bounds : pair of float, optional
         Crop box, default from download_hrrr.py.
     valid_date : datetime.date, optional
-        Pacific valid date used as the output time origin.
+        UTC valid date used as the output time origin.
     source_bucket : str, optional
         S3 bucket recorded as source provenance.
     archive : {'spring', 'summer', 'winter'}, optional
@@ -247,23 +246,18 @@ def write_sflux(
     """
     import numpy as np
     import xarray as xr
-    import pytz
 
     if len(grib_paths) != len(lead_hours) or not grib_paths:
         raise ValueError("Need one GRIB file per lead hour")
-    pacific = pytz.timezone("America/Los_Angeles")
     cycle_start_utc = datetime(date.year, date.month, date.day, cycle, tzinfo=timezone.utc)
     if valid_date is None:
-        valid_date = cycle_start_utc.astimezone(pacific).date()
-    local_midnight = pacific.localize(datetime.combine(valid_date, datetime.min.time()))
-    midnight_utc = local_midnight.astimezone(pytz.UTC)
+        valid_date = cycle_start_utc.date()
+    midnight_utc = datetime.combine(valid_date, datetime.min.time(), tzinfo=timezone.utc)
     valid_times_utc = [cycle_start_utc + timedelta(hours=lead) for lead in lead_hours]
     time_values = np.asarray([
         (valid_time - midnight_utc).total_seconds() / 86400
         for valid_time in valid_times_utc
     ], dtype="float32")
-    local_offset = local_midnight.strftime("%z")
-    local_offset = f"{local_offset[:3]}:{local_offset[3:]}"
     series = {name: [] for name in SFLUX_NAMES.values()}
     rows = columns = grid_lat = grid_lon = None
     for path in grib_paths:
@@ -292,8 +286,8 @@ def write_sflux(
         "long_name": "Time",
         "standard_name": "time",
         "base_date": [valid_date.year, valid_date.month, valid_date.day, 0, 0],
-        "units": f"days since {valid_date:%Y-%m-%d} 00:00:00 {local_offset}",
-        "timezone": "America/Los_Angeles",
+        "units": f"days since {valid_date:%Y-%m-%d} 00:00:00 UTC",
+        "timezone": "UTC",
     }
     fout.lat.attrs = {"units": "degrees_north", "long_name": "Latitude", "standard_name": "latitude"}
     fout.lon.attrs = {"units": "degrees_east", "long_name": "Longitude", "standard_name": "longitude"}
@@ -316,8 +310,8 @@ def write_sflux(
         "title": "Subsetted forecast atmospheric data for Bay-Delta SCHISM",
         "time_of_preparation": datetime.now().strftime("%Y%m%d"),
         "forecast_start_time_utc": cycle_start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "valid_date_pacific": valid_date.strftime("%Y-%m-%d") if valid_date else "",
-        "valid_timezone": "America/Los_Angeles",
+        "valid_date_utc": valid_date.strftime("%Y-%m-%d"),
+        "valid_timezone": "UTC",
         "source_bucket": source_bucket,
         "source_prefix": f"retro_output_final/{archive}/" if archive else "",
     }
@@ -334,7 +328,7 @@ def write_sflux(
 
 
 def sflux_path(output_dir: Path, date: datetime, cycle: int) -> Path:
-    """Return OUTPUT/YYYY/rrfs_YYYYMMDDHH.nc, keyed by Pacific valid date."""
+    """Return OUTPUT/YYYY/rrfs_YYYYMMDDHH.nc, keyed by UTC valid date."""
     return Path(output_dir) / f"{date:%Y}" / f"rrfs_{date:%Y%m%d}{cycle:02d}.nc"
 
 
@@ -355,9 +349,9 @@ def remove_gribs(paths, output_dir: Path) -> None:
 
 def process_sflux_days(args, downloader: "S3Downloader", date: datetime, cycle: int,
                        day_groups, targets, variables) -> bool:
-    """Download, convert, and clean up one complete Pacific day at a time.
+    """Download, convert, and clean up one complete UTC day at a time.
 
-    Only lead hours belonging to complete Pacific days are downloaded. Each
+    Only lead hours belonging to complete UTC days are downloaded. Each
     day's GRIB subsets are deleted after its sflux file is written, or after
     a failure, unless args.keep_grib is set. Disk use is therefore bounded
     by one day of subsets instead of a whole forecast cycle.
@@ -365,11 +359,11 @@ def process_sflux_days(args, downloader: "S3Downloader", date: datetime, cycle: 
     Returns
     -------
     bool
-        True when every Pacific day exists or was written successfully.
+        True when every UTC day exists or was written successfully.
     """
     success = True
-    for local_date, day_hours in day_groups.items():
-        target = targets[local_date]
+    for utc_date, day_hours in day_groups.items():
+        target = targets[utc_date]
         if target.is_file() and not args.overwrite and not args.dry_run:
             logger.info("sflux file exists: %s", target)
             continue
@@ -383,14 +377,14 @@ def process_sflux_days(args, downloader: "S3Downloader", date: datetime, cycle: 
                 args.output, downloader, date, cycle, day_hours, args.product, args.domain,
                 variables, args.dry_run, args.overwrite, archive=args.archive,
             ):
-                logger.error("Skipping Pacific day %s because forecast hours are missing", local_date)
+                logger.error("Skipping UTC day %s because forecast hours are missing", utc_date)
                 success = False
                 continue
             if args.dry_run:
                 continue
             write_sflux(
                 gribs, day_hours, date, cycle, target, args.lat_bounds, args.lon_bounds,
-                valid_date=local_date, source_bucket=downloader.bucket, archive=args.archive,
+                valid_date=utc_date, source_bucket=downloader.bucket, archive=args.archive,
             )
         finally:
             if not args.keep_grib and not args.dry_run:
@@ -398,35 +392,26 @@ def process_sflux_days(args, downloader: "S3Downloader", date: datetime, cycle: 
     return success
 
 
-def complete_sflux_days(date: datetime, cycle: int, forecast_hours, timezone_name="America/Los_Angeles"):
-    """Group lead hours into fully covered local Pacific calendar days.
+def complete_sflux_days(date: datetime, cycle: int, forecast_hours):
+    """Group lead hours into fully covered UTC calendar days.
 
-    Returns a mapping from local date to lead hours. A local day is emitted
-    only when every hourly valid time from midnight to the next midnight is
-    present. This naturally handles 23/25-hour daylight-saving transition days.
+    Returns a mapping from UTC date to lead hours. A UTC day is emitted only
+    when every hourly valid time from its midnight to the next midnight is
+    present. For a 00Z cycle the first complete day starts at lead 24.
     """
-    from datetime import time
-    import pytz
-
-    pacific = pytz.timezone(timezone_name)
-    cycle_start = pytz.UTC.localize(datetime(date.year, date.month, date.day, cycle))
+    cycle_start = datetime(date.year, date.month, date.day, cycle, tzinfo=timezone.utc)
     grouped = {}
     for lead in sorted(set(forecast_hours)):
         valid_utc = cycle_start + timedelta(hours=lead)
-        local_date = valid_utc.astimezone(pacific).date()
-        grouped.setdefault(local_date, set()).add(lead)
+        grouped.setdefault(valid_utc.date(), set()).add(lead)
 
     complete = {}
-    for local_date, available in grouped.items():
-        local_start = pacific.localize(datetime.combine(local_date, time.min))
-        local_end = pacific.localize(datetime.combine(local_date + timedelta(days=1), time.min))
-        start_utc = local_start.astimezone(timezone.utc)
-        end_utc = local_end.astimezone(timezone.utc)
+    for utc_date, available in grouped.items():
+        start_utc = datetime.combine(utc_date, datetime.min.time(), tzinfo=timezone.utc)
         first_lead = int((start_utc - cycle_start).total_seconds() // 3600)
-        hours_in_day = int((end_utc - start_utc).total_seconds() // 3600)
-        required = set(range(first_lead, first_lead + hours_in_day))
-        if required and required.issubset(available):
-            complete[local_date] = sorted(required)
+        required = set(range(first_lead, first_lead + 24))
+        if required.issubset(available):
+            complete[utc_date] = sorted(required)
     return dict(sorted(complete.items()))
 
 
@@ -713,11 +698,11 @@ Notes:
   - --schism-vars selects MSLET, 10m U/V, 2m TMP/SPFH, PRATE, DSWRF, DLWRF.
   - --list-vars prints variable/level/forecast inventory from .idx without GRIB download.
   - Default --list-vars hour is f000 (f001 for 2dfld.subh); use -fh to change it.
-  - --sflux defaults to f001-f084 from 00Z and writes one file per complete Pacific day.
+  - --sflux defaults to f001-f084 from 00Z and writes one file per complete UTC day.
   - Example output files: rrfs_2026101600.nc, rrfs_2026101700.nc, rrfs_2026101800.nc.
-  - NetCDF time is days since local midnight; valid_date_pacific stores Pacific date.
-  - DST is honored; use --records 1/2/3 to keep only that many 24-hour lead blocks.
-  - GRIB subsets are deleted after each Pacific day unless --keep-grib is provided.
+  - NetCDF time is days since UTC midnight; valid_date_utc stores the UTC date.
+  - Use --records 1/2/3 to keep only that many 24-hour lead blocks.
+  - GRIB subsets are deleted after each UTC day unless --keep-grib is provided.
   - Without --sflux, no crop/cleanup occurs; without --vars/--schism-vars, full files are kept.
   - --archive uses noaa-rrfs-pds retrospective prslev products (not a continuous archive).
   - Coverage currently includes: summer Jul 2023, winter Jan 8-Feb 8 2024, spring May 2-31 2024.
@@ -870,13 +855,13 @@ def download_rrfs_cli(date, start, end, cycles, forecast_hours, product, domain,
                     hours = [hour for hour in hours if 1 <= hour <= 18]
                 day_groups = complete_sflux_days(date, cycle, hours) if args.sflux else None
                 if args.sflux and not day_groups:
-                    logger.warning("Forecast hours do not cover a complete Pacific day for %s %02dz", date.date(), cycle)
+                    logger.warning("Forecast hours do not cover a complete UTC day for %s %02dz", date.date(), cycle)
                     success = False
                     continue
                 if day_groups is not None:
                     targets = {
-                        local_date: sflux_path(args.output, datetime.combine(local_date, datetime.min.time()), cycle)
-                        for local_date in day_groups
+                        utc_date: sflux_path(args.output, datetime.combine(utc_date, datetime.min.time()), cycle)
+                        for utc_date in day_groups
                     }
                     if all(path.is_file() for path in targets.values()) and not args.overwrite and not args.dry_run:
                         for path in targets.values():
