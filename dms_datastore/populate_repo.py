@@ -120,7 +120,7 @@ from dms_datastore.process_station_variable import (
 from dms_datastore import dstore_config
 from dms_datastore.filename import interpret_fname, meta_to_filename
 from dms_datastore.read_ts import read_ts
-from dms_datastore.download_nwis import nwis_download
+from dms_datastore.download_usgs import usgs_download
 from dms_datastore.download_noaa import noaa_download
 from dms_datastore.download_cdec import cdec_download
 from dms_datastore.download_ncro import ncro_download, mapping_df
@@ -144,7 +144,7 @@ NSAMPLE_DATA = 200
 downloaders = {
     "dwr_des": des_download,
     "noaa": noaa_download,
-    "usgs": nwis_download,
+    "usgs": usgs_download,
     "usbr": cdec_download,
     "dwr": cdec_download,
     "cdec": cdec_download,
