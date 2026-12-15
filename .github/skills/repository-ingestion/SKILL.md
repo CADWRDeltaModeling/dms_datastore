@@ -28,7 +28,7 @@ Individual downloaders follow a common option pattern:
 
 ```bash
 download_noaa --start 2024-01-01 --end 2024-01-31 --param water_level --stations ccc --dest <raw_dir>
-download_nwis --start 2024-01-01 --end 2024-01-31 --stations sjj --param 00060 --dest <raw_dir>
+download_usgs --start 2024-01-01 --end 2024-01-31 --stations sjj --param flow --dest <raw_dir>
 download_ncro --start 2024-01-01 --end 2024-12-31 --stations orm --param elev --dest <raw_dir>
 download_cdec --start 2024-01-01 --end 2024-01-31 --stations cse --param elev --dest <raw_dir>
 download_cimis --start 2024-01-01 --end 2024-01-31 --stations cms140 --dest <raw_dir>
