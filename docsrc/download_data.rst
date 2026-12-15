@@ -12,8 +12,21 @@ CDEC
 
 
 
-USGS (NWIS)
-===========
+USGS (Water Data OGC API)
+=========================
+
+Continuous (15-minute) sensor data from the ``continuous`` collection of the
+`USGS Water Data OGC APIs <https://api.waterdata.usgs.gov/docs/ogcapi/>`_.
+This is the downloader used by ``populate_repo`` for USGS stations. Output file
+names and layout match the legacy NWIS downloader.
+
+.. click:: dms_datastore.download_usgs:download_usgs_cli
+    :prog: download_usgs
+
+USGS (NWIS, legacy)
+===================
+
+The NWIS instantaneous-values service is deprecated by USGS. Use ``download_usgs``.
 
 .. click:: dms_datastore.download_nwis:download_nwis_cli
     :prog: download_nwis
