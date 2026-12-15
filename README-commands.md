@@ -33,6 +33,7 @@ download_stofs2d --help
 download_cdec --help
 download_wdl --help
 download_nwis --help
+download_usgs --help
 download_des --help
 download_ncro --help
 download_mokelumne --help
@@ -67,7 +68,7 @@ This order matches the operational flow used in `populate_tasks.bat` and core sc
 ```bash
 # help (all downloaders follow this pattern)
 download_noaa --help
-download_nwis --help
+download_usgs --help
 download_des --help
 download_ncro --help
 ```
@@ -76,7 +77,10 @@ download_ncro --help
 # NOAA
 download_noaa --start 2024-01-01 --end 2024-01-31 --param water_level --stations ccc --dest <raw_dir>
 
-# NWIS
+# USGS (OGC API, continuous data)
+download_usgs --start 2024-01-01 --end 2024-01-31 --stations sjj --param flow --dest <raw_dir>
+
+# NWIS (legacy USGS service, deprecated)
 download_nwis --start 2024-01-01 --end 2024-01-31 --stations sjj --param 00060 --dest <raw_dir>
 
 # DES
