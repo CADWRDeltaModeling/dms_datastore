@@ -24,9 +24,9 @@ API key
 -------
 Set the ``USGS_API_KEY`` environment variable to use a USGS API key
 (https://api.waterdata.usgs.gov/signup/). It is optional: without it, requests
-use the anonymous rate limit (about 1000 requests per hour per IP address) and
-a run aborts with :class:`UsgsThrottleError` if that limit is reached. The key
-is sent in the ``X-Api-Key`` header, never in URLs, logs or output files.
+use the anonymous rate limit (50 requests per hour per IP address; 1000 with a
+key) and a run aborts with :class:`UsgsThrottleError` if that limit is reached.
+The key is sent in the ``X-Api-Key`` header, never in URLs, logs or output files.
 
 # marathon
 """
@@ -842,8 +842,8 @@ def usgs_download(
         If True, download daily means from the ``daily`` collection.
     api_key : str, optional
         USGS API key. Defaults to the ``USGS_API_KEY`` environment variable.
-        Without a key, requests use the anonymous rate limit (about 1000
-        requests per hour per IP address); a key raises that limit. The key is
+        Without a key, requests are limited to 50 per hour per IP address; a
+        key raises that to 1000 per hour. The key is
         sent in the ``X-Api-Key`` header and never appears in URLs, logs or
         output files. Request one at https://api.waterdata.usgs.gov/signup/.
 
