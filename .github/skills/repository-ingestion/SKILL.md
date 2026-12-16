@@ -108,7 +108,7 @@ Sampling plus splicing converges slowly after changes that alter old values broa
 - `reformat` drops raw files with fewer than 15 valid values, so a completeness check needs the same threshold.
 - CDEC temperature, EC and flow each have several sensor codes that share one raw file; `download_cdec` writes each response to a part file and keeps the one with the most valid values (sensor 25 is `deg_f`, 146 is `deg_c`).
 - NWIS from the Jenkins agent resets connections under burst load; run it with `max_workers=1` and stop after consecutive empty batches.
-- A short lookback tail must not replace a repo shard: use `update_repo --freq-mismatch quarantine`.
+- A partial-year file must not replace a repo shard: use `update_repo --freq-mismatch quarantine`.
 - Formatted units are not standardized: CDEC temperature is `deg_f`, USGS temperature is `deg_c`. Anything that must declare a unit per entry (a dropbox recipe) cannot safely re-ingest formatted files; use `update_repo`, which keeps headers.
 - `update_repo` and `update_flagged_data` accept any directory as the repo, which makes a practice repo an ordinary directory.
 - Frequent core series (`populate_core_series`, `docsrc/core_series.rst`) stage in `repo_staging_auto/core`, never in `repo_staging_auto/continuous`.

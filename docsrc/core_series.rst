@@ -182,8 +182,7 @@ Two pipelines in the ``dms_datastore_pipelines`` repository:
 
 ``dms_datastore.core_series_download.pipeline.groovy``
    Every six hours. Rebuilds ``repo_staging_auto/core/raw`` and ``formatted``, runs
-   ``populate_core_series``, ``reformat`` and ``usgs_multi``. Parameters:
-   ``LOOKBACK_DAYS`` and ``FAIL_ON``.
+   ``populate_core_series``, ``reformat`` and ``usgs_multi``. Parameter: ``FAIL_ON``.
 
 ``dms_datastore.core_series_ingest.pipeline.groovy``
    Triggered by a successful download build. Plans and applies the formatted update,
