@@ -144,6 +144,10 @@ Existing ``<rtofs_dir>/subset`` files are not moved or included automatically;
 move them into ``raw`` to include them in normal download processing, or use
 ``--process-only --input-dir <rtofs_dir>/subset`` to process them in place.
 With ``--no-subset``, original files remain under ``<rtofs_dir>/rtofs.YYYYMMDD``.
+Surface elevation retains its source datum (assumed MSL) by default; no datum
+grid is searched for. Supply ``--vdatum-grid <wcofs_vdatums.nc>`` to convert
+elevations to NAVD88. The point CSV uses the same datum as the processed
+NetCDF, but does not embed datum metadata.
 
 ``download_stofs2d`` uses ``estofs.YYYYMMDD/estofs.*`` before 2023-01-08
 and ``stofs_2d_glo.YYYYMMDD/stofs_2d_glo.*`` on and after that date. Local

@@ -17,8 +17,9 @@ retain original files, including bundled diagnostics and velocities.
 After downloads, complete fixed-PST days are regridded and interpolated hourly
 into processed/rtofs_interpolated_hourly_pstYYYYMMDD.nc. Use --process-only
 for existing downloads or --skip-processing for download-only operation.
-Each RTOFS run also produces one fixed-point NAVD88 CSV containing that run's
-full hourly surface forecast.
+Each RTOFS run also produces one fixed-point CSV containing that run's full
+hourly surface forecast. Surface elevation is converted to NAVD88 only when
+--vdatum-grid is supplied; otherwise it retains its source datum.
 """
 
 import fnmatch
@@ -500,7 +501,7 @@ def _interpolate_rtofs_to_boundary(
 def _write_rtofs_point_timeseries(
 	time_index, latitude, longitude, surface, csv_dir, forecast_date,
 ):
-	"""Write one forecast's NAVD88 surface time series at the fixed UTM points."""
+	"""Write one forecast's surface time series at the fixed UTM points."""
 	import numpy as np
 	import pandas as pd
 
@@ -541,7 +542,7 @@ def _write_rtofs_point_timeseries(
 		index_label="time_fixed_PST",
 		date_format="%Y-%m-%d %H:%M:%S",
 	)
-	logger.info("Saved NAVD88 RTOFS point time series to: %s", csv_path)
+	logger.info("Saved RTOFS point time series to: %s", csv_path)
 	return csv_path
 
 
@@ -575,16 +576,17 @@ def _write_rtofs_run_point_timeseries(
 		longitudes,
 		3,
 	)["ssh"].values
-	navd88_surface = _convert_rtofs_surface_to_navd88(
-		hourly_surface, latitudes, longitudes, vdatum_grid
-	)
+	if vdatum_grid is not None:
+		hourly_surface = _convert_rtofs_surface_to_navd88(
+			hourly_surface, latitudes, longitudes, vdatum_grid
+		)
 	pst_times = utc_times - pd.Timedelta(hours=8)
 	csv_dir = Path(processed_dir).parent / "csv"
 	return _write_rtofs_point_timeseries(
 		pst_times,
 		latitudes,
 		longitudes,
-		navd88_surface,
+		hourly_surface,
 		csv_dir,
 		forecast_date,
 	)
@@ -653,16 +655,17 @@ def process_rtofs(
 		Regional 3-D product to combine with the global elevation product.
 	vdatum_grid : Path, optional
 		NOAA WCOFS datum NetCDF containing latitude, longitude, and
-		navd88tomsl. Defaults to wcofs_vdatums.nc beside processed_dir.
+		navd88tomsl. If supplied, convert surface elevation from assumed MSL
+		to NAVD88. Otherwise retain source elevations without conversion.
 
 	Returns
 	-------
 	list of Path
 		Files named rtofs_interpolated_hourly_pstYYYYMMDD.nc, with unlimited
 		24-sample time, double temp/salt/surf_el, 1-D lat/lon, and all depths.
-		One NAVD88 point time-series CSV per dated input forecast run is saved
-		under processed_dir.parent / "csv"; each CSV contains the run's full
-		hourly surface forecast.
+		One point time-series CSV per dated input forecast run is saved under
+		processed_dir.parent / "csv"; each CSV contains the run's full hourly
+		surface forecast in the same datum as the processed surface elevations.
 
 	Notes
 	-----
@@ -703,47 +706,41 @@ def process_rtofs(
 	if processed_dir is None:
 		processed_dir = (input_dir.parent if input_dir.name in {"raw", "subset"} else input_dir) / "processed"
 	processed_dir = Path(processed_dir)
-	if vdatum_grid is None:
-		vdatum_candidates = (
-			processed_dir.parent / "wcofs_vdatums.nc",
-			processed_dir.parent / "wcofs_vdatum.nc",
-			input_dir / "wcofs_vdatums.nc",
-			input_dir / "wcofs_vdatum.nc",
-		)
-		vdatum_grid = next(
-			(path for path in vdatum_candidates if path.is_file()), None
-		)
-		if vdatum_grid is None:
-			raise FileNotFoundError(
-				"No WCOFS datum grid found; pass --vdatum-grid with the NetCDF "
-				"containing latitude, longitude, and navd88tomsl"
-			)
-	vdatum_grid = Path(vdatum_grid)
-	if not vdatum_grid.is_file():
-		raise FileNotFoundError(f"WCOFS vertical-datum grid not found: {vdatum_grid}")
+	if vdatum_grid is not None:
+		vdatum_grid = Path(vdatum_grid)
+		if not vdatum_grid.is_file():
+			raise FileNotFoundError(f"WCOFS vertical-datum grid not found: {vdatum_grid}")
+	else:
+		logger.info("No vertical datum conversion; RTOFS surface elevation retains its source datum (assumed MSL, not NAVD88)")
 	processed_dir.mkdir(parents=True, exist_ok=True)
 	written = []
 	for day in pd.date_range(start, end, freq="d"):
 		data = interpolate_rtofs_day(surface, hydrography, day, lat_bounds, lon_bounds, lat_count, lon_count)
-		data["surf_el"] = (
-			data["surf_el"].dims,
-			_convert_rtofs_surface_to_navd88(
-				data["surf_el"].values,
-				data["lat"].values,
-				data["lon"].values,
-				vdatum_grid,
-			),
-			dict(data["surf_el"].attrs),
-		)
-		data["surf_el"].attrs.update(
-			vertical_datum="NAVD88",
-			comment=(
-				"RTOFS sea-surface elevation assumed referenced to MSL and "
-				f"converted to NAVD88 using {vdatum_grid.name}."
-			),
-		)
-		data.attrs["vertical_datum"] = "NAVD88"
-		data.attrs["vertical_datum_grid"] = vdatum_grid.name
+		if vdatum_grid is not None:
+			data["surf_el"] = (
+				data["surf_el"].dims,
+				_convert_rtofs_surface_to_navd88(
+					data["surf_el"].values,
+					data["lat"].values,
+					data["lon"].values,
+					vdatum_grid,
+				),
+				dict(data["surf_el"].attrs),
+			)
+			data["surf_el"].attrs.update(
+				vertical_datum="NAVD88",
+				comment=(
+					"RTOFS sea-surface elevation assumed referenced to MSL and "
+					f"converted to NAVD88 using {vdatum_grid.name}."
+				),
+			)
+			data.attrs["vertical_datum"] = "NAVD88"
+			data.attrs["vertical_datum_grid"] = vdatum_grid.name
+		else:
+			data["surf_el"].attrs["comment"] = (
+				"RTOFS sea-surface elevation retains its source datum, assumed MSL; "
+				"no vertical datum conversion was applied."
+			)
 		data = data.assign_coords(time=("time", np.arange(24, dtype=np.int32), dict(data.time.attrs)))
 		data.time.attrs.update(units=f"hours since {day:%Y-%m-%d} 00:00:00", calendar="proleptic_gregorian")
 		data.attrs["source_files"] = "\n".join(str(path.relative_to(input_dir)) for path in sorted(surface_paths + hydro_paths))
@@ -1239,7 +1236,8 @@ Notes:
   - S3 transfers whole files before cropping; --dry-run sizes are transfer sizes.
   - Processed output: OUTPUT/processed/rtofs_interpolated_hourly_pstYYYYMMDD.nc.
   - Point CSV output: OUTPUT/csv/forecast_rtofs_YYYYMMDD.csv per run.
-  - Surface elevation is assumed MSL and converted to NAVD88 via --vdatum-grid.
+  - Surface elevation retains its source datum (assumed MSL) unless --vdatum-grid
+    is supplied, in which case it is converted to NAVD88. CSVs use the same datum.
   - --process-start/--process-end are PST dates (not UTC run dates).
   - Use --process-only to process existing data; --skip-processing disables processing.""",
 )
@@ -1264,7 +1262,7 @@ Notes:
 @click.option("--processed-dir", type=click.Path(path_type=Path), help="Daily processed output folder")
 @click.option("--process-start", type=click.DateTime(formats=["%Y-%m-%d"]), help="First PST calendar date to process (inclusive)")
 @click.option("--process-end", type=click.DateTime(formats=["%Y-%m-%d"]), help="Last PST calendar date to process (inclusive)")
-@click.option("--vdatum-grid", type=click.Path(path_type=Path), help="WCOFS datum NetCDF containing latitude, longitude, and navd88tomsl; defaults to <output>/wcofs_vdatums.nc")
+@click.option("--vdatum-grid", type=click.Path(path_type=Path), help="WCOFS datum NetCDF containing latitude, longitude, and navd88tomsl; omit to retain the source datum without conversion")
 @click.option("--lat-count", type=click.IntRange(min=2), default=51, show_default=True, help="Regular processed-grid latitude count")
 @click.option("--lon-count", type=click.IntRange(min=2), default=38, show_default=True, help="Regular processed-grid longitude count")
 @click.option("--dry-run", is_flag=True, help="List selected source files and sizes without downloading")
