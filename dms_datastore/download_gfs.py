@@ -8,8 +8,10 @@ Use --source s3 for historical runs from the public NOAA AWS archive; the
 default NOMADS source supports server-side geographic filtering for recent runs.
 """
 
+import hashlib
 import logging
 import re
+import shutil
 from contextlib import closing
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -328,6 +330,20 @@ def read_sflux_fields(payload, initialization, hour, lat_bounds=LAT_BOUNDS, lon_
 	return fields, windows, grid_lat[row_slice, column_slice], grid_lon[row_slice, column_slice]
 
 
+def grib_run_directory(cache_dir, initialization, lat_bounds, lon_bounds, source="nomads"):
+	"""Return the GRIB subset folder for one run and bounding box."""
+	box_id = hashlib.sha256(repr((tuple(lat_bounds), tuple(lon_bounds))).encode()).hexdigest()[:12]
+	cache_root = Path(cache_dir) / "s3" if source == "s3" else Path(cache_dir)
+	return cache_root / f"gfs.{initialization:%Y%m%d%H}" / box_id
+
+
+def remove_grib_run(cache_dir, initialization, lat_bounds, lon_bounds, source="nomads"):
+	"""Delete one run's GRIB subset folder."""
+	directory = grib_run_directory(cache_dir, initialization, lat_bounds, lon_bounds, source)
+	if directory.exists():
+		shutil.rmtree(directory)
+
+
 def download_forecast(initialization, hours, cache_dir, lat_bounds=LAT_BOUNDS,
 					  lon_bounds=LON_BOUNDS, overwrite=False, process_only=False,
 					  source="nomads"):
@@ -357,14 +373,10 @@ def download_forecast(initialization, hours, cache_dir, lat_bounds=LAT_BOUNDS,
 	list of tuple
 		Decoded fields, windows, latitude, longitude for each requested lead.
 	"""
-	import hashlib
-
 	if source not in SOURCE_DESCRIPTIONS:
 		raise ValueError("Source must be nomads or s3")
 	validate_bounds(lat_bounds, lon_bounds)
-	box_id = hashlib.sha256(repr((tuple(lat_bounds), tuple(lon_bounds))).encode()).hexdigest()[:12]
-	cache_root = Path(cache_dir) / "s3" if source == "s3" else Path(cache_dir)
-	directory = cache_root / f"gfs.{initialization:%Y%m%d%H}" / box_id
+	directory = grib_run_directory(cache_dir, initialization, lat_bounds, lon_bounds, source)
 	directory.mkdir(parents=True, exist_ok=True)
 	records = []
 	s3_client = None
@@ -603,7 +615,8 @@ Notes:
   The default 384-hour run covers at least 15 complete UTC days.
   NOMADS retains only recent runs; S3 provides archived runs where available.
   S3 transfers global forcing fields, then crops locally (larger downloads).
-  Cached subsets support --process-only; use the same --source as the cache.""",
+  Cached subsets support --process-only; use the same --source as the cache.
+  --clean-grib deletes each run's GRIB subsets after its daily files are written.""",
 )
 @click.option("-d", "--date", type=click.DateTime(formats=["%Y-%m-%d"]), callback=_date_as_date, help="UTC run date, YYYY-MM-DD")
 @click.option("-sdate", "--start", type=click.DateTime(formats=["%Y-%m-%d"]), callback=_date_as_date, help="First UTC run date (inclusive)")
@@ -621,11 +634,12 @@ Notes:
 @click.option("--process-only", is_flag=True, help="Process cached GRIB subsets without network access")
 @click.option("--dry-run", is_flag=True, help="Show forecast leads and UTC days without downloading")
 @click.option("--overwrite", is_flag=True, help="Replace cached GRIB and daily NetCDF files")
+@click.option("--clean-grib", is_flag=True, help="Delete each run's GRIB subsets after its daily NetCDF files are written")
 @click.option("--logdir", type=click.Path(path_type=Path), default=Path("logs"), show_default=True, help="Directory for log files")
 @click.option("--quiet", is_flag=True, help="Suppress console logging")
 @click.option("--debug", is_flag=True, help="Enable debug logging and tracebacks")
 def download_gfs_cli(date, start, end, cycles, max_hour, source, lat_bounds, lon_bounds,
-					 dest_dir, process_only, dry_run, overwrite, logdir, quiet, debug):
+					 dest_dir, process_only, dry_run, overwrite, clean_grib, logdir, quiet, debug):
 	"""Download one or more GFS runs and write daily SCHISM atmospheric forcing."""
 	if date is None and start is None:
 		raise click.UsageError("Provide --date or --start/--end")
@@ -667,6 +681,8 @@ def download_gfs_cli(date, start, end, cycles, max_hour, source, lat_bounds, lon
 												overwrite, process_only, source=source)
 					process_gfs(initialization, hours, records, dest_dir,
 								lat_bounds, lon_bounds, overwrite, source=source)
+					if clean_grib:
+						remove_grib_run(dest_dir / "grib", initialization, lat_bounds, lon_bounds, source)
 			valid_run_date += timedelta(days=1)
 	except Exception as error:
 		logger.error("GFS download/processing failed: %s", error, exc_info=debug)
